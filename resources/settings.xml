@@ -47,5 +47,19 @@
         </setting>
       </group>
     </category>
+    <category id="content" label="30010">
+      <group id="1">
+        <setting id="content_movies" type="boolean" label="30011">
+          <level>0</level>
+          <default>true</default>
+          <control type="toggle"/>
+        </setting>
+        <setting id="content_tvshows" type="boolean" label="30012">
+          <level>0</level>
+          <default>true</default>
+          <control type="toggle"/>
+        </setting>
+      </group>
+    </category>
   </section>
 </settings>

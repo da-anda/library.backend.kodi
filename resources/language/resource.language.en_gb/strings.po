@@ -29,3 +29,15 @@ msgstr ""
 msgctxt "#30005"
 msgid "Password"
 msgstr ""
+
+msgctxt "#30010"
+msgid "Content"
+msgstr ""
+
+msgctxt "#30011"
+msgid "Movies"
+msgstr ""
+
+msgctxt "#30012"
+msgid "TV shows"
+msgstr ""

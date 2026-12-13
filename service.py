@@ -23,6 +23,9 @@ from jsonrpc import Client, RpcError, Unreachable  # noqa: E402
 from listing import answer, item_of  # noqa: E402
 
 CONTENT_TYPES = ('movies', 'tvshows')
+# The content type Kodi's media types belong to; the settings turn content types on and off
+CONTENT_OF = {'movie': 'movies', 'set': 'movies', 'tvshow': 'tvshows', 'season': 'tvshows',
+              'episode': 'tvshows'}
 # How often it checks whether the server can be reached, in seconds
 CHECK_INTERVAL = 60
 SETTERS = {'movie': ('VideoLibrary.SetMovieDetails', 'movieid'),
@@ -36,7 +39,8 @@ def log(message, level=xbmc.LOGINFO):
 def read_settings():
     addon = xbmcaddon.Addon()
     return {'host': addon.getSetting('host').strip(), 'port': addon.getSettingInt('port') or 8080,
-            'username': addon.getSetting('username'), 'password': addon.getSetting('password')}
+            'username': addon.getSetting('username'), 'password': addon.getSetting('password'),
+            'content': {t for t in CONTENT_TYPES if addon.getSettingBool(f'content_{t}')}}
 
 
 def instance_of(settings):
@@ -55,7 +59,13 @@ class Backend(kodilibrary.Backend):
 
     def configure(self):
         self.settings = read_settings()
-        self.client = Client(**self.settings)
+        self.client = Client(**{k: v for k, v in self.settings.items() if k != 'content'})
+
+    def serves(self, kind, of=''):
+        """Whether the settings let it serve items of a kind; listings of a content type turned
+        off are empty, so Kodi takes it as having none."""
+        content = CONTENT_OF.get(kind) or CONTENT_OF.get(of)
+        return not content or content in self.settings['content']
 
     def set_online(self, online):
         if online == self.online:
@@ -80,6 +90,9 @@ class Backend(kodilibrary.Backend):
             raise RuntimeError(f'server unreachable: {e}') from e
 
     def list(self, request):
+        if not self.serves(request.getKind(), request.getMediaType()):
+            log(f'list {request.getKind()} of {request.getMediaType()}: turned off', xbmc.LOGDEBUG)
+            return
         result = self._call(answer, self.client, request)
         parent = request.getParent()
         log(f'list {request.getKind()} of {request.getMediaType()}, parent '
@@ -90,6 +103,8 @@ class Backend(kodilibrary.Backend):
 
     def getItem(self, request):
         reference = request.getReference()
+        if not self.serves(reference.getType()):
+            return
         item = self._call(item_of, self.client, reference.getType(), reference.getId(),
                           request.getDetails())
         if item:
