@@ -28,12 +28,7 @@ class Client:
         if username:
             token = base64.b64encode(f'{username}:{password}'.encode()).decode()
             self.auth = f'Basic {token}'
-        # Art and files are fetched by Kodi, which takes the credentials from the URL
-        credentials = ''
-        if username:
-            credentials = f'{urllib.parse.quote(username, safe="")}:' \
-                          f'{urllib.parse.quote(password, safe="")}@'
-        self.base = f'http://{credentials}{host}:{port}'
+        self.base = f'http://{host}:{port}/'
 
     def _post(self, payload):
         if not self.host:
@@ -82,8 +77,23 @@ class Client:
             return False
 
     def image_url(self, url):
-        """The URL the server's web server serves an image of its library under; its library gives
-        art as image://... URLs."""
+        """The path, relative to the server, its web server serves an image of its library under;
+        its library gives art as image://... URLs. Kodi reaches it through describeAccess()."""
         if not url:
             return ''
-        return f'{self.base}/image/{urllib.parse.quote(url, safe="")}'
+        return f'image/{urllib.parse.quote(url, safe="")}'
+
+    def headers(self):
+        """The headers every request of Kodi to the server needs."""
+        return {'Authorization': self.auth} if self.auth else {}
+
+    def file_url(self, path):
+        """The URL the server's web server serves one of its files under, with the headers it needs
+        as Kodi's protocol options. A stack becomes a stack of such URLs."""
+        if path.startswith('stack://'):
+            parts = [p.replace(',,', ',') for p in path[len('stack://'):].split(' , ')]
+            return 'stack://' + ' , '.join(self.file_url(p).replace(',', ',,') for p in parts)
+        url = f'{self.base}vfs/{urllib.parse.quote(path, safe="")}'
+        if self.auth:
+            url += f'|Authorization={urllib.parse.quote(self.auth, safe="")}'
+        return url

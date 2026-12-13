@@ -29,20 +29,20 @@ PROPERTIES = {
     'movie': ['title', 'sorttitle', 'originaltitle', 'year', 'genre', 'director', 'writer',
               'studio', 'country', 'plot', 'plotoutline', 'tagline', 'mpaa', 'premiered',
               'runtime', 'rating', 'votes', 'set', 'playcount', 'lastplayed', 'resume',
-              'dateadded', 'art'],
+              'dateadded', 'art', 'file', 'uniqueid'],
     'tvshow': ['title', 'sorttitle', 'originaltitle', 'year', 'genre', 'studio', 'plot', 'mpaa',
                'premiered', 'status', 'rating', 'votes', 'playcount', 'lastplayed', 'dateadded',
-               'episode', 'watchedepisodes', 'season', 'art'],
+               'episode', 'watchedepisodes', 'season', 'art', 'uniqueid'],
     'season': ['title', 'season', 'showtitle', 'playcount', 'episode', 'watchedepisodes', 'art'],
     'episode': ['title', 'showtitle', 'season', 'episode', 'plot', 'firstaired', 'runtime',
                 'rating', 'votes', 'director', 'writer', 'playcount', 'lastplayed', 'resume',
-                'dateadded', 'art'],
+                'dateadded', 'art', 'file', 'uniqueid'],
     'set': ['title', 'plot', 'playcount', 'art'],
 }
 # The details Kodi may ask for beyond those, where the server has them; named as in JSON-RPC
-DETAILS = {'movie': {'cast', 'ratings', 'tag', 'uniqueid', 'streamdetails'},
-           'tvshow': {'cast', 'ratings', 'tag', 'uniqueid'},
-           'episode': {'cast', 'ratings', 'uniqueid', 'streamdetails'}}
+DETAILS = {'movie': {'cast', 'ratings', 'tag', 'streamdetails'},
+           'tvshow': {'cast', 'ratings', 'tag'},
+           'episode': {'cast', 'ratings', 'streamdetails'}}
 
 # The rule field narrowing a listing to the children of a value node, such as movies of a genre
 VALUE_FIELDS = {'genre': 'genre', 'tag': 'tag', 'year': 'year', 'studio': 'studio',
@@ -103,6 +103,16 @@ def _add_streams(tag, streams):
         tag.addSubtitleStream(xbmc.SubtitleStreamDetail(subtitle.get('language', '')))
 
 
+def _kind_of(path):
+    """The source kind of a file of the server, by its name."""
+    lower = path.lower()
+    if lower.endswith(('.iso', '.img')):
+        return 'discimage'
+    if lower.endswith(('video_ts.ifo', 'index.bdmv')):
+        return 'discfolder'
+    return 'file'
+
+
 def _item(client, media_type, entry):
     """The item of a movie, TV show, season, episode or set as JSON-RPC gives it."""
     item = kodilibrary.Item(str(entry[METHODS[media_type][3]]), media_type)
@@ -143,6 +153,9 @@ def _item(client, media_type, entry):
                      for actor in entry['cast']])
     if entry.get('uniqueid'):
         tag.setUniqueIDs(entry['uniqueid'], next(iter(entry['uniqueid'])))
+        item.setExternalIds(entry['uniqueid'])
+    if entry.get('file'):
+        item.addSource(kodilibrary.Source(entry['file'], _kind_of(entry['file'])))
     if entry.get('streamdetails'):
         _add_streams(tag, entry['streamdetails'])
     # Episodes and seasons come with the art of their show and season ("tvshow.poster", ...)

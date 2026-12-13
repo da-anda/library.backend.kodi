@@ -1,7 +1,9 @@
 """A library backend showing the movies and TV shows of another Kodi, read through its JSON-RPC API.
 
 It answers what maps onto JSON-RPC's filters, sorts and limits and refuses the rest, and writes
-the play state of movies and episodes back to the other Kodi.
+the play state of movies and episodes back to the other Kodi. Movies and episodes play from the
+other Kodi's web server (/vfs/), and its art is given relative to it (/image/), so the credentials
+only go to Kodi through describeAccess() and resolveSource().
 """
 import os
 import re
@@ -93,6 +95,19 @@ class Backend(kodilibrary.Backend):
         if item:
             request.setItem(item)
 
+    def describeAccess(self, request):
+        # Art is given relative to the server, so the credentials stay out of Kodi's art URLs
+        request.setBaseUrl(self.client.base)
+        request.setHeaders(self.client.headers())
+
+    def resolveSource(self, request):
+        # The source id is the file's path on the server, which its web server serves
+        url = self.client.file_url(request.getSourceId())
+        request.setUrl(url)
+        reference = request.getReference()
+        log(f'resolve {reference.getType()}/{reference.getId()}: '
+            f'{url.split("|")[0] if "stack://" not in url else url[:80]}')
+
     def update(self, reference, changes):
         media_type, item_id = reference.getType(), reference.getId()
         # Kodi marks shows, seasons and sets through their episodes and movies
@@ -133,6 +148,8 @@ class Settings(xbmc.Monitor):
     def onSettingsChanged(self):
         before = instance_of(self.backend.settings)
         self.backend.configure()
+        # The address or the credentials may have changed
+        self.backend.notifyAccessChanged()
         instance = instance_of(self.backend.settings)
         if instance != before:
             # Another server is another instance; Kodi takes it as online until told otherwise
