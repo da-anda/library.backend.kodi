@@ -11,6 +11,7 @@
     <summary lang="en_GB">Shows the movies and TV shows of another Kodi as library content</summary>
     <description lang="en_GB">A demo library backend. It reads the video library of another Kodi on the network through its JSON-RPC API over HTTP and shows its movies and TV shows in this Kodi's library. Watched state and resume points are written back. Enable "Allow remote control via HTTP" on the other Kodi and enter its address in the settings.</description>
     <platform>all</platform>
+    <license>GPL-2.0-or-later</license>
     <source>https://github.com/da-anda/library.backend.kodi</source>
   </extension>
 </addon>
