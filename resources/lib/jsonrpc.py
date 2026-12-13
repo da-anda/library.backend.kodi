@@ -1,0 +1,89 @@
+"""A small client for the JSON-RPC API of another Kodi, over HTTP."""
+import base64
+import json
+import urllib.error
+import urllib.parse
+import urllib.request
+
+TIMEOUT = 10
+# JSON-RPC's code for invalid parameters, which Kodi also answers for an id it doesn't have
+INVALID_PARAMS = -32602
+
+
+class Unreachable(Exception):
+    """The server didn't answer, or refused the credentials."""
+
+
+class RpcError(Exception):
+    def __init__(self, code, message):
+        super().__init__(f'{message} ({code})')
+        self.code = code
+
+
+class Client:
+    def __init__(self, host, port, username='', password=''):
+        self.host = host
+        self.port = port
+        self.auth = ''
+        if username:
+            token = base64.b64encode(f'{username}:{password}'.encode()).decode()
+            self.auth = f'Basic {token}'
+        # Art and files are fetched by Kodi, which takes the credentials from the URL
+        credentials = ''
+        if username:
+            credentials = f'{urllib.parse.quote(username, safe="")}:' \
+                          f'{urllib.parse.quote(password, safe="")}@'
+        self.base = f'http://{credentials}{host}:{port}'
+
+    def _post(self, payload):
+        if not self.host:
+            raise Unreachable('no host set')
+        request = urllib.request.Request(f'http://{self.host}:{self.port}/jsonrpc',
+                                         json.dumps(payload).encode(),
+                                         {'Content-Type': 'application/json'})
+        if self.auth:
+            request.add_header('Authorization', self.auth)
+        try:
+            with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
+                return json.loads(response.read().decode('utf-8'))
+        except (OSError, ValueError) as e:
+            # URLError, HTTPError (401 for wrong credentials) and timeouts are OSErrors
+            raise Unreachable(str(e)) from e
+
+    def call(self, method, **params):
+        """The result of one method call; raises RpcError for an error answer."""
+        answer = self._post({'jsonrpc': '2.0', 'id': 1, 'method': method, 'params': params})
+        if 'error' in answer:
+            raise RpcError(answer['error'].get('code'), answer['error'].get('message', ''))
+        return answer.get('result')
+
+    def batch(self, calls):
+        """The results of several (method, params) calls in one request, in their order; an
+        RpcError in place of a call that failed."""
+        if not calls:
+            return []
+        answers = self._post([{'jsonrpc': '2.0', 'id': i, 'method': method, 'params': params}
+                              for i, (method, params) in enumerate(calls)])
+        by_id = {answer.get('id'): answer for answer in answers}
+        results = []
+        for i in range(len(calls)):
+            answer = by_id.get(i, {'error': {'code': None, 'message': 'no answer'}})
+            if 'error' in answer:
+                results.append(RpcError(answer['error'].get('code'),
+                                        answer['error'].get('message', '')))
+            else:
+                results.append(answer.get('result'))
+        return results
+
+    def ping(self):
+        try:
+            return self.call('JSONRPC.Ping') == 'pong'
+        except (Unreachable, RpcError):
+            return False
+
+    def image_url(self, url):
+        """The URL the server's web server serves an image of its library under; its library gives
+        art as image://... URLs."""
+        if not url:
+            return ''
+        return f'{self.base}/image/{urllib.parse.quote(url, safe="")}'

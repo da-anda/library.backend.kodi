@@ -1,0 +1,289 @@
+"""Answers Kodi's listing and item requests from the other Kodi's video library."""
+import kodilibrary
+import xbmc
+
+from jsonrpc import INVALID_PARAMS, RpcError
+from query import FIELDS, Query, Unsupported, combine, limits_of, rule, sort_of
+
+# Per type: the list method and its result key, the details method, its id parameter and its result
+# key
+METHODS = {
+    'movie': ('VideoLibrary.GetMovies', 'movies',
+              'VideoLibrary.GetMovieDetails', 'movieid', 'moviedetails'),
+    'tvshow': ('VideoLibrary.GetTVShows', 'tvshows',
+               'VideoLibrary.GetTVShowDetails', 'tvshowid', 'tvshowdetails'),
+    'season': ('VideoLibrary.GetSeasons', 'seasons',
+               'VideoLibrary.GetSeasonDetails', 'seasonid', 'seasondetails'),
+    'episode': ('VideoLibrary.GetEpisodes', 'episodes',
+                'VideoLibrary.GetEpisodeDetails', 'episodeid', 'episodedetails'),
+    'set': ('VideoLibrary.GetMovieSets', 'sets',
+            'VideoLibrary.GetMovieSetDetails', 'setid', 'setdetails'),
+}
+ITEM_TYPES = ('movie', 'tvshow', 'season', 'episode')
+# Values listed by name: the method listing them, and its result key
+VALUE_METHODS = {'genre': ('VideoLibrary.GetGenres', 'genres'),
+                 'tag': ('VideoLibrary.GetTags', 'tags')}
+
+# The properties every item is asked with
+PROPERTIES = {
+    'movie': ['title', 'sorttitle', 'originaltitle', 'year', 'genre', 'director', 'writer',
+              'studio', 'country', 'plot', 'plotoutline', 'tagline', 'mpaa', 'premiered',
+              'runtime', 'rating', 'votes', 'set', 'playcount', 'lastplayed', 'resume',
+              'dateadded', 'art'],
+    'tvshow': ['title', 'sorttitle', 'originaltitle', 'year', 'genre', 'studio', 'plot', 'mpaa',
+               'premiered', 'status', 'rating', 'votes', 'playcount', 'lastplayed', 'dateadded',
+               'episode', 'watchedepisodes', 'season', 'art'],
+    'season': ['title', 'season', 'showtitle', 'playcount', 'episode', 'watchedepisodes', 'art'],
+    'episode': ['title', 'showtitle', 'season', 'episode', 'plot', 'firstaired', 'runtime',
+                'rating', 'votes', 'director', 'writer', 'playcount', 'lastplayed', 'resume',
+                'dateadded', 'art'],
+    'set': ['title', 'plot', 'playcount', 'art'],
+}
+# The details Kodi may ask for beyond those, where the server has them; named as in JSON-RPC
+DETAILS = {'movie': {'cast', 'ratings', 'tag', 'uniqueid', 'streamdetails'},
+           'tvshow': {'cast', 'ratings', 'tag', 'uniqueid'},
+           'episode': {'cast', 'ratings', 'uniqueid', 'streamdetails'}}
+
+# The rule field narrowing a listing to the children of a value node, such as movies of a genre
+VALUE_FIELDS = {'genre': 'genre', 'tag': 'tag', 'year': 'year', 'studio': 'studio',
+                'country': 'country'}
+PERSON_FIELDS = ('actor', 'director', 'writers')
+
+# JSON-RPC properties and the info tag setters they go to
+TEXTS = {'sorttitle': 'setSortTitle', 'originaltitle': 'setOriginalTitle', 'plot': 'setPlot',
+         'plotoutline': 'setPlotOutline', 'tagline': 'setTagLine', 'mpaa': 'setMpaa',
+         'premiered': 'setPremiered', 'status': 'setTvShowStatus', 'set': 'setSet',
+         'showtitle': 'setTvShowTitle', 'firstaired': 'setFirstAired',
+         'lastplayed': 'setLastPlayed', 'dateadded': 'setDateAdded'}
+LISTS = {'genre': 'setGenres', 'director': 'setDirectors', 'writer': 'setWriters',
+         'studio': 'setStudios', 'country': 'setCountries', 'tag': 'setTags'}
+
+
+def _id(value):
+    """A library id of the server; the ids this backend gives are its ids as text."""
+    try:
+        return int(value)
+    except ValueError:
+        raise Unsupported(f'id {value}') from None
+
+
+def _properties(media_type, details):
+    return PROPERTIES[media_type] + sorted(set(details) & DETAILS.get(media_type, set()))
+
+
+def _votes(value):
+    try:
+        return int(str(value).replace(',', ''))
+    except ValueError:
+        return 0
+
+
+def _set_ratings(tag, entry):
+    ratings = entry.get('ratings')
+    if ratings:
+        default = next((name for name, r in ratings.items() if r.get('default')),
+                       next(iter(ratings)))
+        tag.setRatings({name: (r.get('rating', 0.0), r.get('votes', 0))
+                        for name, r in ratings.items()}, default)
+    elif entry.get('rating'):
+        tag.setRating(entry['rating'], _votes(entry.get('votes', 0)), 'default', True)
+
+
+def _add_streams(tag, streams):
+    for video in streams.get('video', []):
+        tag.addVideoStream(xbmc.VideoStreamDetail(
+            video.get('width', 0), video.get('height', 0), video.get('aspect', 0.0),
+            video.get('duration', 0), video.get('codec', ''), video.get('stereomode', ''),
+            video.get('language', ''), video.get('hdrtype', '')))
+    for audio in streams.get('audio', []):
+        tag.addAudioStream(xbmc.AudioStreamDetail(audio.get('channels', -1),
+                                                  audio.get('codec', ''),
+                                                  audio.get('language', '')))
+    for subtitle in streams.get('subtitle', []):
+        tag.addSubtitleStream(xbmc.SubtitleStreamDetail(subtitle.get('language', '')))
+
+
+def _item(client, media_type, entry):
+    """The item of a movie, TV show, season, episode or set as JSON-RPC gives it."""
+    item = kodilibrary.Item(str(entry[METHODS[media_type][3]]), media_type)
+    label = entry.get('label') or entry.get('title', '')
+    item.setLabel(label)
+    tag = item.getVideoInfoTag()
+    tag.setTitle(entry.get('title') or label)
+    for field, setter in TEXTS.items():
+        if entry.get(field):
+            getattr(tag, setter)(entry[field])
+    for field, setter in LISTS.items():
+        if entry.get(field):
+            getattr(tag, setter)(entry[field])
+    if entry.get('year'):
+        tag.setYear(entry['year'])
+    # A TV show's "season" and "episode" are its numbers of seasons and episodes
+    if media_type in ('season', 'episode'):
+        tag.setSeason(entry.get('season', 0))
+    if media_type == 'episode':
+        tag.setEpisode(entry.get('episode', 0))
+    if media_type in ('tvshow', 'season'):
+        total, watched = entry.get('episode', 0), entry.get('watchedepisodes', 0)
+        item.setProperty('TotalEpisodes', str(total))
+        item.setProperty('WatchedEpisodes', str(watched))
+        item.setProperty('UnWatchedEpisodes', str(total - watched))
+    if media_type == 'tvshow':
+        item.setProperty('TotalSeasons', str(entry.get('season', 0)))
+    if entry.get('runtime'):
+        tag.setDuration(entry['runtime'])
+    _set_ratings(tag, entry)
+    tag.setPlaycount(entry.get('playcount', 0))
+    resume = entry.get('resume') or {}
+    if resume.get('position'):
+        tag.setResumePoint(resume['position'], resume.get('total', 0))
+    if entry.get('cast'):
+        tag.setCast([xbmc.Actor(actor['name'], actor.get('role', ''), actor.get('order', -1),
+                                client.image_url(actor.get('thumbnail', '')))
+                     for actor in entry['cast']])
+    if entry.get('uniqueid'):
+        tag.setUniqueIDs(entry['uniqueid'], next(iter(entry['uniqueid'])))
+    if entry.get('streamdetails'):
+        _add_streams(tag, entry['streamdetails'])
+    # Episodes and seasons come with the art of their show and season ("tvshow.poster", ...)
+    art = {art_type: client.image_url(url) for art_type, url in entry.get('art', {}).items()
+           if url}
+    if art:
+        item.setArt(art)
+    return item
+
+
+def _value_item(name, kind):
+    item = kodilibrary.Item(name, kind)
+    item.setLabel(name)
+    return item
+
+
+def _parent_filter(client, parent, media_type):
+    """The rule narrowing a listing to the children of a value node or set."""
+    fields = FIELDS.get(media_type, set())
+    kind, value = parent.getType(), parent.getId()
+    if kind in VALUE_FIELDS:
+        return rule(VALUE_FIELDS[kind], value, fields)
+    if kind == 'person':
+        # Kodi doesn't say in which role, so any
+        return {'or': [rule(field, value, fields) for field in PERSON_FIELDS if field in fields]}
+    if kind == 'set':
+        found = client.call('VideoLibrary.GetMovieSetDetails', setid=_id(value),
+                            properties=['title'])
+        return rule('set', found['setdetails']['title'], fields)
+    raise Unsupported(f'parent {kind}')
+
+
+def _with_page(params, sort, limits):
+    if sort:
+        params['sort'] = sort
+    if limits:
+        params['limits'] = limits
+    return params
+
+
+def _list(client, request):
+    kind, of, parent = request.getKind(), request.getMediaType(), request.getParent()
+    query = Query(request.getQuery(), kind)
+    method, descending = request.getSort().getField(), request.getSort().isDescending()
+    if not method or method == 'none':
+        method, descending = query.order, query.descending
+    sort = sort_of(method, descending)
+    start, end = request.getStart(), request.getEnd()
+    limits = limits_of(start, end, query.limit)
+
+    ids = request.getIds()
+    if ids:
+        # Kodi asks for items by id to list them again; it sends nothing else with them
+        if parent or query.filter or sort or start or end >= 0 or query.limit:
+            raise Unsupported('ids with other conditions')
+        return items_of(client, kind, ids, request.getDetails())
+    if limits is None:
+        return []
+
+    if kind in VALUE_METHODS or kind == 'set':
+        if parent or query.filter:
+            raise Unsupported(f'{kind}s of a node or query')
+        if sort and sort['method'] not in ('label', 'title', 'random'):
+            raise Unsupported(f'sort {sort["method"]} of {kind}s')
+        if kind == 'set':
+            if of != 'movie':
+                raise Unsupported(f'sets of {of}')
+            params = _with_page({'properties': PROPERTIES['set']}, sort, limits)
+            found = client.call(METHODS['set'][0], **params)
+            return [_item(client, 'set', entry) for entry in found.get('sets', [])]
+        if of not in ('movie', 'tvshow'):
+            raise Unsupported(f'{kind}s of {of}')
+        method, key = VALUE_METHODS[kind]
+        found = client.call(method, **_with_page({'type': of}, sort, limits))
+        return [_value_item(value['label'], kind) for value in found.get(key, [])]
+
+    if kind not in ITEM_TYPES:
+        raise Unsupported(f'kind {kind}')
+    params = _with_page({'properties': _properties(kind, request.getDetails())}, sort, limits)
+    filters = [query.filter]
+    parent_type = parent.getType() if parent else None
+    if parent_type == 'tvshow' and kind in ('season', 'episode'):
+        params['tvshowid'] = _id(parent.getId())
+    elif parent_type == 'season' and kind == 'episode':
+        season = client.call('VideoLibrary.GetSeasonDetails', seasonid=_id(parent.getId()),
+                             properties=['season', 'tvshowid'])['seasondetails']
+        params['tvshowid'] = season['tvshowid']
+        params['season'] = season['season']
+    elif parent:
+        filters.append(_parent_filter(client, parent, kind))
+    combined = combine(*filters)
+    if combined:
+        # GetSeasons takes no filter; Query and rule() refuse rules for seasons before this
+        params['filter'] = combined
+    method, key = METHODS[kind][:2]
+    found = client.call(method, **params)
+    return [_item(client, kind, entry) for entry in found.get(key, [])]
+
+
+def answer(client, request):
+    """Adds the request's items to it, or refuses it. Returns a short description for the log."""
+    try:
+        items = _list(client, request)
+    except Unsupported as e:
+        request.refuse()
+        return f'refused: {e}'
+    for item in items:
+        request.addItem(item)
+    return f'{len(items)} items'
+
+
+def items_of(client, media_type, ids, details=()):
+    """The items of a type with these ids, those the server has, in one request."""
+    if media_type not in METHODS:
+        raise Unsupported(f'ids of {media_type}')
+    _, _, method, id_param, key = METHODS[media_type]
+    properties = _properties(media_type, details)
+    results = client.batch([(method, {id_param: _id(item_id), 'properties': properties})
+                            for item_id in ids])
+    items = []
+    for result in results:
+        if isinstance(result, RpcError):
+            if result.code == INVALID_PARAMS:
+                continue
+            raise result
+        items.append(_item(client, media_type, result[key]))
+    return items
+
+
+def item_of(client, media_type, item_id, details=()):
+    """The item of a type with an id; None if the server doesn't have it."""
+    if media_type not in METHODS:
+        return None
+    _, _, method, id_param, key = METHODS[media_type]
+    try:
+        found = client.call(method, **{id_param: _id(item_id),
+                                       'properties': _properties(media_type, details)})
+    except Unsupported:
+        return None
+    except RpcError as e:
+        if e.code == INVALID_PARAMS:
+            return None
+        raise
+    return _item(client, media_type, found[key])

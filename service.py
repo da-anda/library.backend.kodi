@@ -1,0 +1,160 @@
+"""A library backend showing the movies and TV shows of another Kodi, read through its JSON-RPC API.
+
+It answers what maps onto JSON-RPC's filters, sorts and limits and refuses the rest, and writes
+the play state of movies and episodes back to the other Kodi.
+"""
+import os
+import re
+import sys
+import threading
+
+import kodilibrary
+import xbmc
+import xbmcaddon
+import xbmcvfs
+
+ADDON = xbmcaddon.Addon()
+sys.path.insert(0, os.path.join(xbmcvfs.translatePath(ADDON.getAddonInfo('path')), 'resources',
+                                'lib'))
+
+from jsonrpc import Client, RpcError, Unreachable  # noqa: E402
+from listing import answer, item_of  # noqa: E402
+
+CONTENT_TYPES = ('movies', 'tvshows')
+# How often it checks whether the server can be reached, in seconds
+CHECK_INTERVAL = 60
+SETTERS = {'movie': ('VideoLibrary.SetMovieDetails', 'movieid'),
+           'episode': ('VideoLibrary.SetEpisodeDetails', 'episodeid')}
+
+
+def log(message, level=xbmc.LOGINFO):
+    xbmc.log(f'[library.backend.kodi] {message}', level)
+
+
+def read_settings():
+    addon = xbmcaddon.Addon()
+    return {'host': addon.getSetting('host').strip(), 'port': addon.getSettingInt('port') or 8080,
+            'username': addon.getSetting('username'), 'password': addon.getSetting('password')}
+
+
+def instance_of(settings):
+    """The instance id of a configured server: its address and the user."""
+    name = f'{settings["host"]}-{settings["port"]}' if settings['host'] else 'unconfigured'
+    if settings['username']:
+        name += f'.{settings["username"]}'
+    return re.sub(r'[^a-z0-9._-]', '-', name.lower())[:64]
+
+
+class Backend(kodilibrary.Backend):
+    def __init__(self):
+        super().__init__()
+        self.online = True
+        self.configure()
+
+    def configure(self):
+        self.settings = read_settings()
+        self.client = Client(**self.settings)
+
+    def set_online(self, online):
+        if online == self.online:
+            return
+        self.online = online
+        log(f'server {"reachable" if online else "unreachable"}')
+        self.notifyState(online)
+        if online:
+            # Kodi learns again what there is; the server may have changed meanwhile
+            for content_type in CONTENT_TYPES:
+                self.notifyContentChanged(content_type)
+
+    def check(self):
+        self.set_online(self.client.ping())
+
+    def _call(self, function, *args):
+        try:
+            return function(*args)
+        except Unreachable as e:
+            log(f'server unreachable: {e}', xbmc.LOGWARNING)
+            self.set_online(False)
+            raise RuntimeError(f'server unreachable: {e}') from e
+
+    def list(self, request):
+        result = self._call(answer, self.client, request)
+        parent = request.getParent()
+        log(f'list {request.getKind()} of {request.getMediaType()}, parent '
+            f'{parent.getType() + "/" + parent.getId() if parent else None}, '
+            f'query {request.getQuery()!r}, sort {request.getSort().getField()!r}, '
+            f'page {request.getStart()}..{request.getEnd()}, ids {request.getIds()}: {result}',
+            xbmc.LOGDEBUG)
+
+    def getItem(self, request):
+        reference = request.getReference()
+        item = self._call(item_of, self.client, reference.getType(), reference.getId(),
+                          request.getDetails())
+        if item:
+            request.setItem(item)
+
+    def update(self, reference, changes):
+        media_type, item_id = reference.getType(), reference.getId()
+        # Kodi marks shows, seasons and sets through their episodes and movies
+        if media_type not in SETTERS:
+            raise RuntimeError(f'no play state for a {media_type}')
+        method, id_param = SETTERS[media_type]
+        params = {id_param: int(item_id)}
+        if changes.hasPlayCount():
+            params['playcount'] = changes.getPlayCount()
+        if changes.hasLastPlayed():
+            # W3C to the "YYYY-MM-DD HH:MM:SS" JSON-RPC takes; empty clears it
+            params['lastplayed'] = changes.getLastPlayed()[:19].replace('T', ' ')
+        if changes.hasResumePoint():
+            params['resume'] = {'position': changes.getResumePosition(),
+                                'total': changes.getResumeTotal()}
+        calls = [(method, params)]
+        if media_type == 'episode':
+            calls.append(('VideoLibrary.GetEpisodeDetails',
+                          {'episodeid': int(item_id), 'properties': ['seasonid', 'tvshowid']}))
+        results = self._call(self.client.batch, calls)
+        if isinstance(results[0], RpcError):
+            raise results[0]
+        # The server sends no notifications over HTTP, so the backend reports what it stored,
+        # with the season and show whose watched counts change with an episode
+        changed = [reference]
+        if media_type == 'episode' and not isinstance(results[1], RpcError):
+            episode = results[1]['episodedetails']
+            changed += [kodilibrary.Reference('season', str(episode['seasonid'])),
+                        kodilibrary.Reference('tvshow', str(episode['tvshowid']))]
+        self.notifyChanged(changed, ['playstate'])
+
+
+class Settings(xbmc.Monitor):
+    def __init__(self, backend):
+        super().__init__()
+        self.backend = backend
+
+    def onSettingsChanged(self):
+        before = instance_of(self.backend.settings)
+        self.backend.configure()
+        instance = instance_of(self.backend.settings)
+        if instance != before:
+            # Another server is another instance; Kodi takes it as online until told otherwise
+            if not kodilibrary.register(self.backend, instance):
+                log(f'could not register as {instance}', xbmc.LOGERROR)
+            self.backend.online = True
+        for content_type in CONTENT_TYPES:
+            self.backend.notifyContentChanged(content_type)
+        self.backend.check()
+
+
+def watch(backend, monitor):
+    while not monitor.waitForAbort(CHECK_INTERVAL):
+        backend.check()
+
+
+backend = Backend()
+settings = Settings(backend)
+if kodilibrary.register(backend, instance_of(backend.settings)):
+    log(f'serving {instance_of(backend.settings)}')
+    backend.check()
+    threading.Thread(target=watch, args=(backend, settings), daemon=True).start()
+    backend.serve()
+else:
+    log('could not register', xbmc.LOGERROR)

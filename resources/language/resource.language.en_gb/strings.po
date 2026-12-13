@@ -1,0 +1,31 @@
+# Kodi Media Center language file
+# Addon Name: Kodi library backend
+# Addon id: library.backend.kodi
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: en_GB\n"
+
+msgctxt "#30000"
+msgid "Server"
+msgstr ""
+
+msgctxt "#30001"
+msgid "Host"
+msgstr ""
+
+msgctxt "#30002"
+msgid "The host name or IP address of the other Kodi. Its web server must be enabled (Settings > Services > Control > Allow remote control via HTTP)."
+msgstr ""
+
+msgctxt "#30003"
+msgid "Port"
+msgstr ""
+
+msgctxt "#30004"
+msgid "Username"
+msgstr ""
+
+msgctxt "#30005"
+msgid "Password"
+msgstr ""
