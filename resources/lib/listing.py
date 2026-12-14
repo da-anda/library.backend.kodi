@@ -237,6 +237,8 @@ def _list(client, request):
     params = _with_page({'properties': _properties(kind, request.getDetails())}, sort, limits)
     filters = [query.filter]
     parent_type = parent.getType() if parent else None
+    if parent_type == 'tvshow' and kind == 'episode' and not request.isRecursive():
+        raise Unsupported('episodes directly below a tvshow')
     if parent_type == 'tvshow' and kind in ('season', 'episode'):
         params['tvshowid'] = _id(parent.getId())
     elif parent_type == 'season' and kind == 'episode':
