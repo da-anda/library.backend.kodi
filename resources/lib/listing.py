@@ -289,6 +289,11 @@ def items_of(client, media_type, ids, details=()):
 
 def item_of(client, media_type, item_id, details=()):
     """The item of a type with an id; None if the server doesn't have it."""
+    if media_type == 'person':
+        # Kodi names people by their name
+        item = kodilibrary.Item(item_id, 'person')
+        item.setLabel(item_id)
+        return item
     if media_type not in METHODS:
         return None
     _, _, method, id_param, key = METHODS[media_type]
