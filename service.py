@@ -117,8 +117,14 @@ class Backend(kodilibrary.Backend):
 
     def resolveSource(self, request):
         # The source id is the file's path on the server, which its web server serves
-        url = self.client.file_url(request.getSourceId())
-        request.setUrl(url)
+        path = request.getSourceId()
+        if not path.startswith('stack://'):
+            # The file as the server reaches it, such as on a share Kodi reaches too
+            direct = kodilibrary.PlaybackOption(path)
+            direct.setPlayMethod('directpath')
+            request.addPlaybackOption(direct)
+        url = self.client.file_url(path)
+        request.addPlaybackOption(kodilibrary.PlaybackOption(url))
         reference = request.getReference()
         log(f'resolve {reference.getType()}/{reference.getId()}: '
             f'{url.split("|")[0] if "stack://" not in url else url[:80]}')
