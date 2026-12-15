@@ -155,7 +155,7 @@ def _item(client, media_type, entry):
         tag.setUniqueIDs(entry['uniqueid'], next(iter(entry['uniqueid'])))
         item.setExternalIds(entry['uniqueid'])
     if entry.get('file'):
-        item.addSource(kodilibrary.Source(entry['file'], _kind_of(entry['file'])))
+        item.setSource(kodilibrary.Source(entry['file'], _kind_of(entry['file'])))
     if entry.get('streamdetails'):
         _add_streams(tag, entry['streamdetails'])
     # Episodes and seasons come with the art of their show and season ("tvshow.poster", ...)
