@@ -47,7 +47,8 @@ DETAILS = {'movie': {'cast', 'ratings', 'tag', 'streamdetails'},
 # The rule field narrowing a listing to the children of a value node, such as movies of a genre
 VALUE_FIELDS = {'genre': 'genre', 'tag': 'tag', 'year': 'year', 'studio': 'studio',
                 'country': 'country'}
-PERSON_FIELDS = ('actor', 'director', 'writers')
+# The rule field narrowing a listing to a person's items in a role
+ROLE_FIELDS = {'actor': 'actor', 'director': 'director', 'writer': 'writers'}
 
 # JSON-RPC properties and the info tag setters they go to
 TEXTS = {'sorttitle': 'setSortTitle', 'originaltitle': 'setOriginalTitle', 'plot': 'setPlot',
@@ -179,8 +180,13 @@ def _parent_filter(client, parent, media_type):
     if kind in VALUE_FIELDS:
         return rule(VALUE_FIELDS[kind], value, fields)
     if kind == 'person':
-        # Kodi doesn't say in which role, so any
-        return {'or': [rule(field, value, fields) for field in PERSON_FIELDS if field in fields]}
+        role = parent.getRole()
+        if role:
+            if role not in ROLE_FIELDS:
+                raise Unsupported(f'items of a person as {role}')
+            return rule(ROLE_FIELDS[role], value, fields)
+        return {'or': [rule(field, value, fields) for field in ROLE_FIELDS.values()
+                       if field in fields]}
     if kind == 'set':
         found = client.call('VideoLibrary.GetMovieSetDetails', setid=_id(value),
                             properties=['title'])
