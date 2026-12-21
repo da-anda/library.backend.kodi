@@ -50,6 +50,12 @@ VALUE_FIELDS = {'genre': 'genre', 'tag': 'tag', 'year': 'year', 'studio': 'studi
 # The rule field narrowing a listing to a person's items in a role
 ROLE_FIELDS = {'actor': 'actor', 'director': 'director', 'writer': 'writers'}
 
+# The properties naming the people of a role, per type where JSON-RPC has them; a TV show's
+# directors and writers are those of its episodes, which it doesn't give
+CREDITS = {'movie': {'actor': 'cast', 'director': 'director', 'writer': 'writer'},
+           'tvshow': {'actor': 'cast'},
+           'episode': {'actor': 'cast', 'director': 'director', 'writer': 'writer'}}
+
 # JSON-RPC properties and the info tag setters they go to
 TEXTS = {'sorttitle': 'setSortTitle', 'originaltitle': 'setOriginalTitle', 'plot': 'setPlot',
          'plotoutline': 'setPlotOutline', 'tagline': 'setTagLine', 'mpaa': 'setMpaa',
@@ -167,10 +173,45 @@ def _item(client, media_type, entry):
     return item
 
 
-def _value_item(name, kind):
+def _value_item(name, kind, thumb=''):
+    """A genre, tag or person; they store nothing."""
     item = kodilibrary.Item(name, kind)
     item.setLabel(name)
+    item.setCapabilities([])
+    if thumb:
+        item.setArt({'thumb': thumb})
     return item
+
+
+def _people_of(entry, credits, role):
+    """The people of an entry in a role, or in any, by name, with their thumbnails."""
+    people = {}
+    for each, field in credits.items():
+        if role and each != role:
+            continue
+        for person in entry.get(field) or []:
+            if isinstance(person, dict):
+                people.setdefault(person.get('name', ''), person.get('thumbnail', ''))
+            else:
+                people.setdefault(person, '')
+    people.pop('', None)
+    return people
+
+
+def _credited(client, request, of):
+    """The people credited on an item, from its details."""
+    parent = request.getParent()
+    credits = CREDITS.get(parent.getType(), {})
+    role = request.getRole()
+    if role and role not in credits:
+        raise Unsupported(f'people of a {parent.getType()} as {role}')
+    entries = items_entries(client, parent.getType(), [parent.getId()],
+                            sorted(set(credits.values())))
+    people = {}
+    for entry in entries:
+        people.update(_people_of(entry, credits, role))
+    return [_value_item(name, 'person', thumb=client.image_url(thumb) if thumb else '')
+            for name, thumb in people.items()]
 
 
 def _parent_filter(client, parent, media_type):
@@ -192,6 +233,13 @@ def _parent_filter(client, parent, media_type):
                             properties=['title'])
         return rule('set', found['setdetails']['title'], fields)
     raise Unsupported(f'parent {kind}')
+
+
+def _set_total(request, found):
+    """The total JSON-RPC counts of a listing, without its page."""
+    total = (found.get('limits') or {}).get('total')
+    if total is not None:
+        request.setTotal(total)
 
 
 def _with_page(params, sort, limits):
@@ -231,12 +279,19 @@ def _list(client, request):
                 raise Unsupported(f'sets of {of}')
             params = _with_page({'properties': PROPERTIES['set']}, sort, limits)
             found = client.call(METHODS['set'][0], **params)
+            _set_total(request, found)
             return [_item(client, 'set', entry) for entry in found.get('sets', [])]
         if of not in ('movie', 'tvshow'):
             raise Unsupported(f'{kind}s of {of}')
         method, key = VALUE_METHODS[kind]
         found = client.call(method, **_with_page({'type': of}, sort, limits))
+        _set_total(request, found)
         return [_value_item(value['label'], kind) for value in found.get(key, [])]
+
+    # JSON-RPC has a listing of people of an item only; people, roles and years of a media type
+    # would need endpoints of their own
+    if kind == 'person' and parent and parent.getType() in CREDITS and not query.filter:
+        return _credited(client, request, of)
 
     if kind not in ITEM_TYPES:
         raise Unsupported(f'kind {kind}')
@@ -260,6 +315,7 @@ def _list(client, request):
         params['filter'] = combined
     method, key = METHODS[kind][:2]
     found = client.call(method, **params)
+    _set_total(request, found)
     return [_item(client, kind, entry) for entry in found.get(key, [])]
 
 
@@ -275,31 +331,34 @@ def answer(client, request):
     return f'{len(items)} items'
 
 
-def items_of(client, media_type, ids, details=()):
-    """The items of a type with these ids, those the server has, in one request."""
+def items_entries(client, media_type, ids, properties):
+    """The entries JSON-RPC gives of the items of a type with these ids, with these properties."""
     if media_type not in METHODS:
         raise Unsupported(f'ids of {media_type}')
     _, _, method, id_param, key = METHODS[media_type]
-    properties = _properties(media_type, details)
     results = client.batch([(method, {id_param: _id(item_id), 'properties': properties})
                             for item_id in ids])
-    items = []
+    entries = []
     for result in results:
         if isinstance(result, RpcError):
             if result.code == INVALID_PARAMS:
                 continue
             raise result
-        items.append(_item(client, media_type, result[key]))
-    return items
+        entries.append(result[key])
+    return entries
+
+
+def items_of(client, media_type, ids, details=()):
+    """The items of a type with these ids, those the server has, in one request."""
+    return [_item(client, media_type, entry)
+            for entry in items_entries(client, media_type, ids, _properties(media_type, details))]
 
 
 def item_of(client, media_type, item_id, details=()):
     """The item of a type with an id; None if the server doesn't have it."""
     if media_type == 'person':
         # Kodi names people by their name
-        item = kodilibrary.Item(item_id, 'person')
-        item.setLabel(item_id)
-        return item
+        return _value_item(item_id, 'person')
     if media_type not in METHODS:
         return None
     _, _, method, id_param, key = METHODS[media_type]
