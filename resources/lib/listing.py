@@ -62,8 +62,9 @@ TEXTS = {'sorttitle': 'setSortTitle', 'originaltitle': 'setOriginalTitle', 'plot
          'premiered': 'setPremiered', 'status': 'setTvShowStatus', 'set': 'setSet',
          'showtitle': 'setTvShowTitle', 'firstaired': 'setFirstAired',
          'lastplayed': 'setLastPlayed', 'dateadded': 'setDateAdded'}
-LISTS = {'genre': 'setGenres', 'director': 'setDirectors', 'writer': 'setWriters',
-         'studio': 'setStudios', 'country': 'setCountries', 'tag': 'setTags'}
+LISTS = {'director': 'setDirectors', 'writer': 'setWriters', 'tag': 'setTags'}
+# JSON-RPC properties giving the values of category types; the server has no ids for them
+CATEGORIES = {'genre': 'genre', 'studio': 'studio', 'country': 'country'}
 
 
 def _id(value):
@@ -133,6 +134,9 @@ def _item(client, media_type, entry):
     for field, setter in LISTS.items():
         if entry.get(field):
             getattr(tag, setter)(entry[field])
+    for category_type, field in CATEGORIES.items():
+        for value in entry.get(field) or []:
+            item.addCategory(kodilibrary.Category(category_type, value))
     if entry.get('year'):
         tag.setYear(entry['year'])
     # A TV show's "season" and "episode" are its numbers of seasons and episodes
@@ -218,6 +222,8 @@ def _parent_filter(client, parent, media_type):
     """The rule narrowing a listing to the children of a value node or set."""
     fields = FIELDS.get(media_type, set())
     kind, value = parent.getType(), parent.getId()
+    if kind == 'category':
+        kind = parent.getCategoryType()
     if kind in VALUE_FIELDS:
         return rule(VALUE_FIELDS[kind], value, fields)
     if kind == 'person':
@@ -252,6 +258,12 @@ def _with_page(params, sort, limits):
 
 def _list(client, request):
     kind, of, parent = request.getKind(), request.getMediaType(), request.getParent()
+    # Of the category types, JSON-RPC lists genres only
+    category = kind == 'category'
+    if category:
+        kind = request.getCategoryType()
+        if kind != 'genre':
+            raise Unsupported(f'category type {kind}')
     query = Query(request.getQuery(), kind)
     method, descending = request.getSort().getField(), request.getSort().isDescending()
     if not method or method == 'none':
@@ -286,6 +298,8 @@ def _list(client, request):
         method, key = VALUE_METHODS[kind]
         found = client.call(method, **_with_page({'type': of}, sort, limits))
         _set_total(request, found)
+        if category:
+            return [kodilibrary.Category(kind, value['label']) for value in found.get(key, [])]
         return [_value_item(value['label'], kind) for value in found.get(key, [])]
 
     # JSON-RPC has a listing of people of an item only; people, roles and years of a media type
@@ -327,7 +341,10 @@ def answer(client, request):
         request.refuse()
         return f'refused: {e}'
     for item in items:
-        request.addItem(item)
+        if isinstance(item, kodilibrary.Category):
+            request.addCategory(item)
+        else:
+            request.addItem(item)
     return f'{len(items)} items'
 
 
