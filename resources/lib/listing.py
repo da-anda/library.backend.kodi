@@ -223,7 +223,8 @@ def _parent_filter(client, parent, media_type):
     fields = FIELDS.get(media_type, set())
     kind, value = parent.getType(), parent.getId()
     if kind == 'category':
-        kind = parent.getCategoryType()
+        # A value merged from several backends comes by its text; the server has no ids of values
+        kind, value = parent.getCategoryType(), value or parent.getValue()
     if kind in VALUE_FIELDS:
         return rule(VALUE_FIELDS[kind], value, fields)
     if kind == 'person':
