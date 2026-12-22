@@ -28,15 +28,17 @@ VALUE_METHODS = {'genre': ('VideoLibrary.GetGenres', 'genres'),
 PROPERTIES = {
     'movie': ['title', 'sorttitle', 'originaltitle', 'year', 'genre', 'director', 'writer',
               'studio', 'country', 'plot', 'plotoutline', 'tagline', 'mpaa', 'premiered',
-              'runtime', 'rating', 'votes', 'set', 'playcount', 'lastplayed', 'resume',
-              'dateadded', 'art', 'file', 'uniqueid'],
+              'runtime', 'rating', 'votes', 'set', 'setid', 'top250', 'trailer', 'userrating',
+              'playcount', 'lastplayed', 'resume', 'dateadded', 'art', 'file', 'uniqueid'],
     'tvshow': ['title', 'sorttitle', 'originaltitle', 'year', 'genre', 'studio', 'plot', 'mpaa',
-               'premiered', 'status', 'rating', 'votes', 'playcount', 'lastplayed', 'dateadded',
-               'episode', 'watchedepisodes', 'season', 'art', 'uniqueid'],
-    'season': ['title', 'season', 'showtitle', 'playcount', 'episode', 'watchedepisodes', 'art'],
-    'episode': ['title', 'showtitle', 'season', 'episode', 'plot', 'firstaired', 'runtime',
-                'rating', 'votes', 'director', 'writer', 'playcount', 'lastplayed', 'resume',
-                'dateadded', 'art', 'file', 'uniqueid'],
+               'premiered', 'status', 'rating', 'votes', 'userrating', 'playcount', 'lastplayed',
+               'dateadded', 'episode', 'watchedepisodes', 'season', 'art', 'uniqueid'],
+    'season': ['title', 'season', 'showtitle', 'tvshowid', 'playcount', 'episode',
+               'watchedepisodes', 'art'],
+    'episode': ['title', 'showtitle', 'tvshowid', 'seasonid', 'season', 'episode', 'plot',
+                'firstaired', 'runtime', 'rating', 'votes', 'userrating', 'director', 'writer',
+                'productioncode', 'specialsortseason', 'specialsortepisode', 'playcount',
+                'lastplayed', 'resume', 'dateadded', 'art', 'file', 'uniqueid'],
     'set': ['title', 'plot', 'playcount', 'art'],
 }
 # The details Kodi may ask for beyond those, where the server has them; named as in JSON-RPC
@@ -56,13 +58,11 @@ CREDITS = {'movie': {'actor': 'cast', 'director': 'director', 'writer': 'writer'
            'tvshow': {'actor': 'cast'},
            'episode': {'actor': 'cast', 'director': 'director', 'writer': 'writer'}}
 
-# JSON-RPC properties and the info tag setters they go to
-TEXTS = {'sorttitle': 'setSortTitle', 'originaltitle': 'setOriginalTitle', 'plot': 'setPlot',
-         'plotoutline': 'setPlotOutline', 'tagline': 'setTagLine', 'mpaa': 'setMpaa',
-         'premiered': 'setPremiered', 'status': 'setTvShowStatus', 'set': 'setSet',
-         'showtitle': 'setTvShowTitle', 'firstaired': 'setFirstAired',
-         'lastplayed': 'setLastPlayed', 'dateadded': 'setDateAdded'}
-LISTS = {'director': 'setDirectors', 'writer': 'setWriters', 'tag': 'setTags'}
+# JSON-RPC properties and the item setters they go to
+TEXTS = {'sorttitle': 'setSortTitle', 'originaltitle': 'setOriginalTitle',
+         'plot': 'setDescription', 'dateadded': 'setAdded'}
+# JSON-RPC properties naming people, and their role
+PEOPLE = {'director': 'director', 'writer': 'writer'}
 # JSON-RPC properties giving the values of category types; the server has no ids for them
 CATEGORIES = {'genre': 'genre', 'studio': 'studio', 'country': 'country'}
 
@@ -86,29 +86,29 @@ def _votes(value):
         return 0
 
 
-def _set_ratings(tag, entry):
+def _set_ratings(item, entry):
     ratings = entry.get('ratings')
     if ratings:
         default = next((name for name, r in ratings.items() if r.get('default')),
                        next(iter(ratings)))
-        tag.setRatings({name: (r.get('rating', 0.0), r.get('votes', 0))
-                        for name, r in ratings.items()}, default)
+        for name, r in ratings.items():
+            item.setRating(name, r.get('rating', 0.0), r.get('votes', 0), name == default)
     elif entry.get('rating'):
-        tag.setRating(entry['rating'], _votes(entry.get('votes', 0)), 'default', True)
+        item.setRating('default', entry['rating'], _votes(entry.get('votes', 0)), True)
 
 
-def _add_streams(tag, streams):
+def _add_streams(item, streams):
     for video in streams.get('video', []):
-        tag.addVideoStream(xbmc.VideoStreamDetail(
+        item.addVideoStream(xbmc.VideoStreamDetail(
             video.get('width', 0), video.get('height', 0), video.get('aspect', 0.0),
             video.get('duration', 0), video.get('codec', ''), video.get('stereomode', ''),
             video.get('language', ''), video.get('hdrtype', '')))
     for audio in streams.get('audio', []):
-        tag.addAudioStream(xbmc.AudioStreamDetail(audio.get('channels', -1),
+        item.addAudioStream(xbmc.AudioStreamDetail(audio.get('channels', -1),
                                                   audio.get('codec', ''),
                                                   audio.get('language', '')))
     for subtitle in streams.get('subtitle', []):
-        tag.addSubtitleStream(xbmc.SubtitleStreamDetail(subtitle.get('language', '')))
+        item.addSubtitleStream(xbmc.SubtitleStreamDetail(subtitle.get('language', '')))
 
 
 def _kind_of(path):
@@ -121,54 +121,95 @@ def _kind_of(path):
     return 'file'
 
 
+def _began(media_type, entry):
+    """When an item began: its premiere or first airing, else its year."""
+    date = entry.get('firstaired' if media_type == 'episode' else 'premiered') or ''
+    if date:
+        return date[:10]
+    return f"{entry['year']:04}" if entry.get('year') else ''
+
+
+def _add_holders(item, media_type, entry):
+    """The items holding an entry: an episode's season and show, a season's show, a movie's set."""
+    if media_type == 'episode':
+        if entry.get('seasonid', -1) >= 0:
+            item.addHolder('season', str(entry['seasonid']), '', entry.get('episode', -1),
+                           entry.get('season', -1))
+        if entry.get('tvshowid', -1) >= 0:
+            item.addHolder('tvshow', str(entry['tvshowid']), entry.get('showtitle', ''),
+                           entry.get('episode', -1), entry.get('season', -1))
+    elif media_type == 'season' and entry.get('tvshowid', -1) >= 0:
+        item.addHolder('tvshow', str(entry['tvshowid']), entry.get('showtitle', ''),
+                       entry.get('season', -1))
+    elif media_type == 'movie' and entry.get('setid'):
+        item.addHolder('set', str(entry['setid']), entry.get('set', ''))
+
+
+def _add_type_metadata(item, media_type, entry):
+    if entry.get('mpaa'):
+        # Kodi keeps one rating, without its system
+        item.addContentRating(entry['mpaa'])
+    if media_type == 'movie':
+        movie = item.getMovie()
+        movie.setTagline(entry.get('tagline', ''))
+        movie.setOutline(entry.get('plotoutline', ''))
+        movie.setTop250(entry.get('top250', 0))
+        movie.setTrailer(entry.get('trailer', ''))
+    elif media_type == 'tvshow':
+        show = item.getTvShow()
+        show.setStatus(entry.get('status', ''))
+    elif media_type == 'episode':
+        episode = item.getEpisode()
+        episode.setProductionCode(entry.get('productioncode', ''))
+        if entry.get('specialsortseason', -1) >= 0:
+            episode.setAirsBefore(entry['specialsortseason'], entry.get('specialsortepisode', -1))
+
+
 def _item(client, media_type, entry):
     """The item of a movie, TV show, season, episode or set as JSON-RPC gives it."""
     item = kodilibrary.Item(str(entry[METHODS[media_type][3]]), media_type)
-    label = entry.get('label') or entry.get('title', '')
-    item.setLabel(label)
-    tag = item.getVideoInfoTag()
-    tag.setTitle(entry.get('title') or label)
+    item.setTitle(entry.get('title') or entry.get('label', ''))
     for field, setter in TEXTS.items():
         if entry.get(field):
-            getattr(tag, setter)(entry[field])
-    for field, setter in LISTS.items():
-        if entry.get(field):
-            getattr(tag, setter)(entry[field])
+            getattr(item, setter)(entry[field])
+    if _began(media_type, entry):
+        item.setBegan(_began(media_type, entry))
+    if entry.get('tag'):
+        item.setTags(entry['tag'])
     for category_type, field in CATEGORIES.items():
         for value in entry.get(field) or []:
             item.addCategory(kodilibrary.Category(category_type, value))
-    if entry.get('year'):
-        tag.setYear(entry['year'])
+    _add_holders(item, media_type, entry)
+    _add_type_metadata(item, media_type, entry)
     # A TV show's "season" and "episode" are its numbers of seasons and episodes
-    if media_type in ('season', 'episode'):
-        tag.setSeason(entry.get('season', 0))
-    if media_type == 'episode':
-        tag.setEpisode(entry.get('episode', 0))
     if media_type in ('tvshow', 'season'):
-        total, watched = entry.get('episode', 0), entry.get('watchedepisodes', 0)
-        item.setProperty('TotalEpisodes', str(total))
-        item.setProperty('WatchedEpisodes', str(watched))
-        item.setProperty('UnWatchedEpisodes', str(total - watched))
+        item.setHasLinks('item', entry.get('episode', 0), entry.get('watchedepisodes', 0))
     if media_type == 'tvshow':
-        item.setProperty('TotalSeasons', str(entry.get('season', 0)))
+        item.setHasLinks('child', entry.get('season', 0))
     if entry.get('runtime'):
-        tag.setDuration(entry['runtime'])
-    _set_ratings(tag, entry)
-    tag.setPlaycount(entry.get('playcount', 0))
+        item.setDuration(entry['runtime'])
+    _set_ratings(item, entry)
+    if entry.get('userrating'):
+        item.setUserRating(entry['userrating'])
     resume = entry.get('resume') or {}
-    if resume.get('position'):
-        tag.setResumePoint(resume['position'], resume.get('total', 0))
-    if entry.get('cast'):
-        tag.setCast([xbmc.Actor(actor['name'], actor.get('role', ''), actor.get('order', -1),
-                                client.image_url(actor.get('thumbnail', '')))
-                     for actor in entry['cast']])
+    item.setProgress(entry.get('playcount', 0), entry.get('lastplayed') or '',
+                     resume.get('position', 0.0), resume.get('total', 0.0))
+    for order, actor in enumerate(entry.get('cast') or []):
+        person = kodilibrary.PersonLink(actor['name'], actor['name'], 'actor')
+        person.setCharacter(actor.get('role', ''))
+        person.setOrder(actor.get('order', order))
+        if actor.get('thumbnail'):
+            person.setThumb(client.image_url(actor['thumbnail']))
+        item.addPerson(person)
+    for field, role in PEOPLE.items():
+        for name in entry.get(field) or []:
+            item.addPerson(kodilibrary.PersonLink(name, name, role))
     if entry.get('uniqueid'):
-        tag.setUniqueIDs(entry['uniqueid'], next(iter(entry['uniqueid'])))
         item.setExternalIds(entry['uniqueid'])
     if entry.get('file'):
         item.setSource(kodilibrary.Source(entry['file'], _kind_of(entry['file'])))
     if entry.get('streamdetails'):
-        _add_streams(tag, entry['streamdetails'])
+        _add_streams(item, entry['streamdetails'])
     # Episodes and seasons come with the art of their show and season ("tvshow.poster", ...)
     art = {art_type: client.image_url(url) for art_type, url in entry.get('art', {}).items()
            if url}
@@ -180,7 +221,7 @@ def _item(client, media_type, entry):
 def _value_item(name, kind, thumb=''):
     """A genre, tag or person; they store nothing."""
     item = kodilibrary.Item(name, kind)
-    item.setLabel(name)
+    item.setTitle(name)
     item.setCapabilities([])
     if thumb:
         item.setArt({'thumb': thumb})
