@@ -158,7 +158,7 @@ class Backend(kodilibrary.Backend):
             episode = results[1]['episodedetails']
             changed += [kodilibrary.Reference('season', str(episode['seasonid'])),
                         kodilibrary.Reference('tvshow', str(episode['tvshowid']))]
-        self.notifyChanged(changed, ['playstate'])
+        self.notifyChanged(changed, ['progress'])
 
 
 class Settings(xbmc.Monitor):
