@@ -41,10 +41,12 @@ PROPERTIES = {
                 'lastplayed', 'resume', 'dateadded', 'art', 'file', 'uniqueid'],
     'set': ['title', 'plot', 'playcount', 'art'],
 }
-# The details Kodi may ask for beyond those, where the server has them; named as in JSON-RPC
-DETAILS = {'movie': {'cast', 'ratings', 'tag', 'streamdetails'},
-           'tvshow': {'cast', 'ratings', 'tag'},
-           'episode': {'cast', 'ratings', 'streamdetails'}}
+# The details Kodi may ask for beyond those, where the server has them, and their JSON-RPC
+# properties
+DETAILS = {'movie': {'people': 'cast', 'ratings': 'ratings', 'tags': 'tag',
+                     'streamdetails': 'streamdetails'},
+           'tvshow': {'people': 'cast', 'ratings': 'ratings', 'tags': 'tag'},
+           'episode': {'people': 'cast', 'ratings': 'ratings', 'streamdetails': 'streamdetails'}}
 
 # The rule field narrowing a listing to the children of a value node, such as movies of a genre
 VALUE_FIELDS = {'genre': 'genre', 'tag': 'tag', 'year': 'year', 'studio': 'studio',
@@ -76,7 +78,8 @@ def _id(value):
 
 
 def _properties(media_type, details):
-    return PROPERTIES[media_type] + sorted(set(details) & DETAILS.get(media_type, set()))
+    wanted = DETAILS.get(media_type, {})
+    return PROPERTIES[media_type] + sorted({wanted[d] for d in details if d in wanted})
 
 
 def _votes(value):
