@@ -1,4 +1,6 @@
 """Answers Kodi's listing and item requests from the other Kodi's video library."""
+from collections import namedtuple
+
 import kodilibrary
 import xbmc
 
@@ -58,7 +60,11 @@ ROLE_FIELDS = {'actor': 'actor', 'director': 'director', 'writer': 'writers'}
 # directors and writers are those of its episodes, which it doesn't give
 CREDITS = {'movie': {'actor': 'cast', 'director': 'director', 'writer': 'writer'},
            'tvshow': {'actor': 'cast'},
-           'episode': {'actor': 'cast', 'director': 'director', 'writer': 'writer'}}
+           'episode': {'actor': 'cast', 'director': 'director', 'writer': 'writer'},
+           'musicvideo': {'director': 'director'}}
+
+# A node of a listing between people and items, with the person's link to the item
+Credited = namedtuple('Credited', 'item role label position')
 
 # JSON-RPC properties and the item setters they go to
 TEXTS = {'sorttitle': 'setSortTitle', 'originaltitle': 'setOriginalTitle',
@@ -231,19 +237,22 @@ def _value_item(name, kind, thumb=''):
     return item
 
 
-def _people_of(entry, credits, role):
-    """The people of an entry in a role, or in any, by name, with their thumbnails."""
-    people = {}
+def _credits_of(entry, credits, role):
+    """The people of an entry in a role, or in any, once per role, in the order of the role: by
+    name, with their thumbnail, the character an actor plays, and the position."""
+    found = []
     for each, field in credits.items():
         if role and each != role:
             continue
-        for person in entry.get(field) or []:
+        for order, person in enumerate(entry.get(field) or []):
             if isinstance(person, dict):
-                people.setdefault(person.get('name', ''), person.get('thumbnail', ''))
+                name, thumb = person.get('name', ''), person.get('thumbnail', '')
+                character, order = person.get('role', ''), person.get('order', order)
             else:
-                people.setdefault(person, '')
-    people.pop('', None)
-    return people
+                name, thumb, character = person, '', ''
+            if name:
+                found.append((name, thumb, each, character if each == 'actor' else '', order))
+    return found
 
 
 def _credited(client, request, of):
@@ -255,11 +264,10 @@ def _credited(client, request, of):
         raise Unsupported(f'people of a {parent.getType()} as {role}')
     entries = items_entries(client, parent.getType(), [parent.getId()],
                             sorted(set(credits.values())))
-    people = {}
-    for entry in entries:
-        people.update(_people_of(entry, credits, role))
-    return [_value_item(name, 'person', thumb=client.image_url(thumb) if thumb else '')
-            for name, thumb in people.items()]
+    return [Credited(_value_item(name, 'person', thumb=client.image_url(thumb) if thumb else ''),
+                     each, character, order)
+            for entry in entries
+            for name, thumb, each, character, order in _credits_of(entry, credits, role)]
 
 
 def _parent_filter(client, parent, media_type):
@@ -354,7 +362,12 @@ def _list(client, request):
 
     if kind not in ITEM_TYPES:
         raise Unsupported(f'kind {kind}')
-    params = _with_page({'properties': _properties(kind, request.getDetails())}, sort, limits)
+    properties = _properties(kind, request.getDetails())
+    # A person's items come with the person's link to each of them
+    person = parent if parent and parent.getType() == 'person' else None
+    if person:
+        properties = sorted(set(properties) | set(CREDITS.get(kind, {}).values()))
+    params = _with_page({'properties': properties}, sort, limits)
     filters = [query.filter]
     parent_type = parent.getType() if parent else None
     if parent_type == 'tvshow' and kind == 'episode' and not request.isRecursive():
@@ -375,6 +388,13 @@ def _list(client, request):
     method, key = METHODS[kind][:2]
     found = client.call(method, **params)
     _set_total(request, found)
+    if person:
+        # Once per role the person has on the item
+        return [Credited(_item(client, kind, entry), each, character, order)
+                for entry in found.get(key, [])
+                for name, _, each, character, order in _credits_of(
+                    entry, CREDITS.get(kind, {}), person.getRole())
+                if name == person.getId()]
     return [_item(client, kind, entry) for entry in found.get(key, [])]
 
 
@@ -388,6 +408,8 @@ def answer(client, request):
     for item in items:
         if isinstance(item, kodilibrary.Category):
             request.addCategory(item)
+        elif isinstance(item, Credited):
+            request.addCredited(item.item, item.role, item.label, item.position)
         else:
             request.addItem(item)
     return f'{len(items)} items'
