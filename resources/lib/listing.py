@@ -173,6 +173,17 @@ def _item(client, media_type, entry):
     return item
 
 
+def _add_set_counts(client, entries, items):
+    """How many movies each set has and how many of them are watched, in one request."""
+    results = client.batch([('VideoLibrary.GetMovieSetDetails',
+                             {'setid': entry['setid'], 'movies': {'properties': ['playcount']}})
+                            for entry in entries])
+    for item, result in zip(items, results):
+        if not isinstance(result, RpcError):
+            movies = result['setdetails'].get('movies') or []
+            item.setHasLinks('item', len(movies), sum(1 for m in movies if m.get('playcount')))
+
+
 def _value_item(name, kind, thumb=''):
     """A genre, tag or person; they store nothing."""
     item = kodilibrary.Item(name, kind)
@@ -284,7 +295,10 @@ def _list(client, request):
             params = with_page({'properties': client.features.properties('set')}, sort, limits)
             found = client.call(METHODS['set'][0], **params)
             set_total(request, found)
-            return [_item(client, 'set', entry) for entry in found.get('sets', [])]
+            entries = found.get('sets', [])
+            items = [_item(client, 'set', entry) for entry in entries]
+            _add_set_counts(client, entries, items)
+            return items
         if of not in ('movie', 'tvshow', 'musicvideo'):
             raise Unsupported(f'{kind}s of {of}')
         method, key = VALUE_METHODS[kind]
@@ -375,8 +389,11 @@ def items_entries(client, media_type, ids, properties):
 def items_of(client, media_type, ids, details=()):
     """The items of a type with these ids, those the server has, in one request."""
     properties = client.features.properties(media_type, details)
-    return [_item(client, media_type, entry)
-            for entry in items_entries(client, media_type, ids, properties)]
+    entries = items_entries(client, media_type, ids, properties)
+    items = [_item(client, media_type, entry) for entry in entries]
+    if media_type == 'set':
+        _add_set_counts(client, entries, items)
+    return items
 
 
 def item_of(client, media_type, item_id, details=()):
@@ -388,15 +405,8 @@ def item_of(client, media_type, item_id, details=()):
         return _value_item(item_id, 'person')
     if media_type not in METHODS:
         return None
-    _, _, method, id_param, key = METHODS[media_type]
     try:
-        found = client.call(method, **{id_param: library_id(item_id),
-                                       'properties': client.features.properties(media_type,
-                                                                                details)})
+        items = items_of(client, media_type, [item_id], details)
     except Unsupported:
         return None
-    except RpcError as e:
-        if e.code == INVALID_PARAMS:
-            return None
-        raise
-    return _item(client, media_type, found[key])
+    return items[0] if items else None
