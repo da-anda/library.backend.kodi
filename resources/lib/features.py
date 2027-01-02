@@ -117,6 +117,15 @@ REMOVERS = {'movie': ('VideoLibrary.RemoveMovie', 'movieid'),
             'tvshow': ('VideoLibrary.RemoveTVShow', 'tvshowid'),
             'episode': ('VideoLibrary.RemoveEpisode', 'episodeid'),
             'musicvideo': ('VideoLibrary.RemoveMusicVideo', 'musicvideoid')}
+# Per type: the method refreshing an item's information, its id parameter, and whether the server
+# removes the item and adds it again under a new id
+REFRESHERS = {'movie': ('VideoLibrary.RefreshMovie', 'movieid', True),
+              'tvshow': ('VideoLibrary.RefreshTVShow', 'tvshowid', False),
+              'episode': ('VideoLibrary.RefreshEpisode', 'episodeid', True),
+              'musicvideo': ('VideoLibrary.RefreshMusicVideo', 'musicvideoid', True)}
+# Refresh methods added later, and the version that added them
+ADDED_REFRESHERS = {'album': (('AudioLibrary.RefreshAlbum', 'albumid', False), (13, 7, 0)),
+                    'artist': (('AudioLibrary.RefreshArtist', 'artistid', False), (13, 7, 0))}
 # The holders marked played or unplayed as a whole, through the items they hold
 HOLDER_TYPES = ('tvshow', 'season', 'set')
 
@@ -165,6 +174,14 @@ class Features:
         """The method removing an item of a type and its id parameter; None if none can be."""
         return REMOVERS.get(media_type)
 
+    def refresher(self, media_type):
+        """The method refreshing an item of a type, its id parameter and whether the item gets a new
+        id; None if none can be."""
+        if media_type in REFRESHERS:
+            return REFRESHERS[media_type]
+        refresher, version = ADDED_REFRESHERS.get(media_type, (None, None))
+        return refresher if refresher and self.version >= version else None
+
     def capabilities(self, media_type):
         """The capabilities the items of a type have on this server, of those the add-on
         declares."""
@@ -178,6 +195,8 @@ class Features:
             capabilities.append('chooseart')
         if 'title' in stored:
             capabilities.append('editdetails')
+        if self.refresher(media_type):
+            capabilities.append('refresh')
         if self.remover(media_type):
             capabilities.append('delete')
         return capabilities

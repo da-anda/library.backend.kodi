@@ -431,3 +431,20 @@ def held_items(client, media_type, item_id):
     between = {('season', e['seasonid']) for e in episodes} | \
         {('tvshow', e['tvshowid']) for e in episodes}
     return [('episode', e['episodeid']) for e in episodes], sorted(between)
+
+
+def replacement_of(client, media_type, entry):
+    """The id of the item the server added in place of a refreshed one, by its file (an episode
+    also by its numbers, as several can share a file); None if there is none yet."""
+    path = entry.get('file', '')
+    cut = max(path.rfind('/'), path.rfind('\\')) + 1
+    if not cut or path.startswith('stack://'):
+        return None
+    method, key, _, id_param, _ = METHODS[media_type]
+    rules = {'and': [{'field': 'path', 'operator': 'is', 'value': [path[:cut]]},
+                     {'field': 'filename', 'operator': 'is', 'value': [path[cut:]]}]}
+    found = client.call(method, properties=['file', 'season', 'episode'] if media_type ==
+                        'episode' else ['file'], filter=rules).get(key) or []
+    return next((str(e[id_param]) for e in found if e.get('file') == path and
+                 all(e.get(n) == entry.get(n) for n in ('season', 'episode')
+                     if media_type == 'episode')), None)

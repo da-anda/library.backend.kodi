@@ -23,7 +23,9 @@ sys.path.insert(0, os.path.join(xbmcvfs.translatePath(ADDON.getAddonInfo('path')
 
 from jsonrpc import Client, RpcError, Unreachable  # noqa: E402
 from features import HOLDER_TYPES  # noqa: E402
-from listing import answer, held_items, item_of  # noqa: E402
+from listing import METHODS as VIDEO_METHODS  # noqa: E402
+from listing import answer, held_items, item_of, replacement_of  # noqa: E402
+from music import METHODS as MUSIC_METHODS  # noqa: E402
 from music import server_id  # noqa: E402
 from notifications import change_of, read  # noqa: E402
 
@@ -32,10 +34,15 @@ CONTENT_TYPES = ('movies', 'tvshows', 'musicvideos', 'music')
 CONTENT_OF = {'movie': 'movies', 'set': 'movies', 'tvshow': 'tvshows', 'season': 'tvshows',
               'episode': 'tvshows', 'musicvideo': 'musicvideos', 'artist': 'music',
               'album': 'music', 'song': 'music'}
+# Per type: the details method, its id parameter and its result key
+METHODS_OF = {kind: (method, id_param, key)
+              for kind, (_, _, method, id_param, key) in {**VIDEO_METHODS, **MUSIC_METHODS}.items()}
 # How often it checks whether the server can be reached, in seconds
 CHECK_INTERVAL = 60
 # For how long the server's notifications of items the backend stored are left out, in seconds
 OWN_WRITE_SECONDS = 10
+# How long a refresh is followed, and how often it is checked, in seconds
+REFRESH_SECONDS, REFRESH_CHECK = 120, 2
 # The holders whose counts change with an item: the details method, its id parameter and result
 # key, and the property and type of each holder
 HOLDERS = {'episode': ('VideoLibrary.GetEpisodeDetails', 'episodeid', 'episodedetails',
@@ -96,18 +103,17 @@ class Backend(kodilibrary.Backend):
     def check(self):
         self.set_online(self.client.ping())
 
-    def own_writes_of(self, references):
+    def own_writes_of(self, references, seconds=OWN_WRITE_SECONDS):
         """Remembers items it is about to store, whose notifications from the server it leaves
         out for a while."""
         with self.lock:
-            now = time.monotonic()
+            until = time.monotonic() + seconds
             for reference in references:
-                self.own_writes[(reference.getType(), reference.getId())] = now
+                self.own_writes[(reference.getType(), reference.getId())] = until
 
     def is_own_write(self, media_type, item_id):
         with self.lock:
-            stored = self.own_writes.get((media_type, item_id))
-            return stored is not None and time.monotonic() - stored < OWN_WRITE_SECONDS
+            return time.monotonic() < self.own_writes.get((media_type, item_id), 0)
 
     def _call(self, function, *args, **kwargs):
         try:
@@ -301,6 +307,58 @@ class Backend(kodilibrary.Backend):
         log(f'art {request.getArtType()} of {request.getReference().getType()}/'
             f'{request.getReference().getId()}: {len(images)} images')
 
+
+    def refresh(self, reference):
+        media_type = reference.getType()
+        kind = 'artist' if media_type == 'person' else media_type
+        refresher = self.client.features.refresher(kind)
+        if not refresher:
+            raise RuntimeError(f'a {media_type} can\'t be refreshed')
+        method, id_param, replaced = refresher
+        item_id = server_id(reference.getId())
+        before = self._details(kind, item_id)
+        if before is None:
+            raise RuntimeError(f'no {media_type} {reference.getId()} on the server')
+        self.own_writes_of([reference], REFRESH_SECONDS)
+        self._call(self.client.call, method, **{id_param: item_id})
+        log(f'refresh {media_type}/{reference.getId()}')
+        threading.Thread(target=self.follow_refresh,
+                         args=(reference, kind, item_id, before, replaced, xbmc.Monitor()),
+                         daemon=True).start()
+
+    def _details(self, kind, item_id):
+        """The details of an item as the server has them; None if it has no such item."""
+        method, id_param, key = METHODS_OF[kind]
+        try:
+            return self._call(self.client.call, method, **{
+                id_param: item_id, 'properties': self.client.features.item_properties(kind)})[key]
+        except RpcError:
+            return None
+
+    def follow_refresh(self, reference, kind, item_id, before, replaced, monitor):
+        """Reports a refresh the server does in the background once it is done: the item changed,
+        or the item the server added in its place (a movie, episode or music video gets a new
+        id). If the item is gone without one, Kodi lists its content type again."""
+        for _ in range(REFRESH_SECONDS // REFRESH_CHECK):
+            if monitor.waitForAbort(REFRESH_CHECK):
+                return
+            try:
+                now = self._details(kind, item_id)
+                if now is None and replaced:
+                    new_id = replacement_of(self.client, kind, before)
+                    if new_id:
+                        log(f'refreshed {reference.getType()}/{reference.getId()}: now {new_id}')
+                        self.notifyReplaced([(reference,
+                                              kodilibrary.Reference(reference.getType(), new_id))])
+                        return
+                elif now is not None and now != before:
+                    self.notifyChanged([reference])
+                    return
+            except RuntimeError as e:
+                log(f'refresh of {reference.getType()}/{reference.getId()}: {e}', xbmc.LOGWARNING)
+                return
+        if self._details(kind, item_id) is None:
+            self.notifyContentChanged(CONTENT_OF[kind])
 
 class Notifications:
     """Tells Kodi what the server notifies over its TCP port: added, changed and removed items, and
