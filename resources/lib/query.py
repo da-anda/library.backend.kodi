@@ -12,18 +12,6 @@ class Unsupported(Exception):
     """The request has something this backend can't apply."""
 
 
-# Per listed media type, the rule fields passed to the server. Paths, sources, playlists and
-# virtual folders name things of this Kodi, so they are left out.
-_COMMON = {'title', 'originaltitle', 'plot', 'genre', 'year', 'director', 'actor', 'studio',
-           'mpaarating', 'rating', 'userrating', 'votes', 'playcount', 'lastplayed',
-           'inprogress', 'dateadded', 'tag'}
-FIELDS = {
-    'movie': _COMMON | {'plotoutline', 'tagline', 'writers', 'country', 'set', 'top250', 'time',
-                        'hastrailer'},
-    'tvshow': _COMMON | {'tagline', 'status', 'numepisodes', 'numwatched', 'hastrailer'},
-    'episode': _COMMON | {'writers', 'tvshow', 'season', 'episode', 'airdate', 'time'},
-}
-
 OPERATORS = {'contains', 'doesnotcontain', 'is', 'isnot', 'startswith', 'endswith',
              'greaterthan', 'lessthan', 'after', 'before', 'inthelast', 'notinthelast', 'true',
              'false', 'between'}
@@ -65,7 +53,8 @@ def combine(*filters):
 class Query:
     """A request's query: its rules as a JSON-RPC filter, and the order and limit it asks for."""
 
-    def __init__(self, text, media_type):
+    def __init__(self, text, fields):
+        """The query of a listing whose items can be narrowed by these rule fields."""
         spec = json.loads(text) if text else {}
         if spec.get('group'):
             raise Unsupported('group')
@@ -74,9 +63,9 @@ class Query:
         rules = spec.get('rules')
         self.filter = None
         if rules:
-            if media_type not in FIELDS:
-                raise Unsupported(f'rules for {media_type}')
-            self.filter = _filter(rules, FIELDS[media_type])
+            if not fields:
+                raise Unsupported('rules')
+            self.filter = _filter(rules, fields)
         order = spec.get('order', {})
         self.order = order.get('method', '')
         self.descending = order.get('direction') == 'descending'

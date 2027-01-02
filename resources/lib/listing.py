@@ -5,7 +5,7 @@ import kodilibrary
 import xbmc
 
 from jsonrpc import INVALID_PARAMS, RpcError
-from query import FIELDS, Query, Unsupported, combine, limits_of, rule, sort_of
+from query import Query, Unsupported, combine, limits_of, rule, sort_of
 
 # Per type: the list method and its result key, the details method, its id parameter and its result
 # key
@@ -25,30 +25,6 @@ ITEM_TYPES = ('movie', 'tvshow', 'season', 'episode')
 # Values listed by name: the method listing them, and its result key
 VALUE_METHODS = {'genre': ('VideoLibrary.GetGenres', 'genres'),
                  'tag': ('VideoLibrary.GetTags', 'tags')}
-
-# The properties every item is asked with
-PROPERTIES = {
-    'movie': ['title', 'sorttitle', 'originaltitle', 'year', 'genre', 'director', 'writer',
-              'studio', 'country', 'plot', 'plotoutline', 'tagline', 'mpaa', 'premiered',
-              'runtime', 'rating', 'votes', 'set', 'setid', 'top250', 'trailer', 'userrating',
-              'playcount', 'lastplayed', 'resume', 'dateadded', 'art', 'file', 'uniqueid'],
-    'tvshow': ['title', 'sorttitle', 'originaltitle', 'year', 'genre', 'studio', 'plot', 'mpaa',
-               'premiered', 'status', 'rating', 'votes', 'userrating', 'playcount', 'lastplayed',
-               'dateadded', 'episode', 'watchedepisodes', 'season', 'art', 'uniqueid'],
-    'season': ['title', 'season', 'showtitle', 'tvshowid', 'playcount', 'episode',
-               'watchedepisodes', 'art'],
-    'episode': ['title', 'showtitle', 'tvshowid', 'seasonid', 'season', 'episode', 'plot',
-                'firstaired', 'runtime', 'rating', 'votes', 'userrating', 'director', 'writer',
-                'productioncode', 'specialsortseason', 'specialsortepisode', 'playcount',
-                'lastplayed', 'resume', 'dateadded', 'art', 'file', 'uniqueid'],
-    'set': ['title', 'plot', 'playcount', 'art'],
-}
-# The details Kodi may ask for beyond those, where the server has them, and their JSON-RPC
-# properties
-DETAILS = {'movie': {'people': 'cast', 'ratings': 'ratings', 'tags': 'tag',
-                     'streamdetails': 'streamdetails'},
-           'tvshow': {'people': 'cast', 'ratings': 'ratings', 'tags': 'tag'},
-           'episode': {'people': 'cast', 'ratings': 'ratings', 'streamdetails': 'streamdetails'}}
 
 # The rule field narrowing a listing to the children of a value node, such as movies of a genre
 VALUE_FIELDS = {'genre': 'genre', 'tag': 'tag', 'year': 'year', 'studio': 'studio',
@@ -81,11 +57,6 @@ def _id(value):
         return int(value)
     except ValueError:
         raise Unsupported(f'id {value}') from None
-
-
-def _properties(media_type, details):
-    wanted = DETAILS.get(media_type, {})
-    return PROPERTIES[media_type] + sorted({wanted[d] for d in details if d in wanted})
 
 
 def _votes(value):
@@ -272,7 +243,7 @@ def _credited(client, request, of):
 
 def _parent_filter(client, parent, media_type):
     """The rule narrowing a listing to the children of a value node or set."""
-    fields = FIELDS.get(media_type, set())
+    fields = client.features.rule_fields(media_type)
     kind, value = parent.getType(), parent.getId()
     if kind == 'category':
         # A value merged from several backends comes by its text; the server has no ids of values
@@ -317,7 +288,7 @@ def _list(client, request):
         kind = request.getCategoryType()
         if kind != 'genre':
             raise Unsupported(f'category type {kind}')
-    query = Query(request.getQuery(), kind)
+    query = Query(request.getQuery(), client.features.rule_fields(kind))
     method, descending = request.getSort().getField(), request.getSort().isDescending()
     if not method or method == 'none':
         method, descending = query.order, query.descending
@@ -342,7 +313,7 @@ def _list(client, request):
         if kind == 'set':
             if of != 'movie':
                 raise Unsupported(f'sets of {of}')
-            params = _with_page({'properties': PROPERTIES['set']}, sort, limits)
+            params = _with_page({'properties': client.features.properties('set')}, sort, limits)
             found = client.call(METHODS['set'][0], **params)
             _set_total(request, found)
             return [_item(client, 'set', entry) for entry in found.get('sets', [])]
@@ -362,7 +333,7 @@ def _list(client, request):
 
     if kind not in ITEM_TYPES:
         raise Unsupported(f'kind {kind}')
-    properties = _properties(kind, request.getDetails())
+    properties = client.features.properties(kind, request.getDetails())
     # A person's items come with the person's link to each of them
     person = parent if parent and parent.getType() == 'person' else None
     if person:
@@ -434,8 +405,9 @@ def items_entries(client, media_type, ids, properties):
 
 def items_of(client, media_type, ids, details=()):
     """The items of a type with these ids, those the server has, in one request."""
+    properties = client.features.properties(media_type, details)
     return [_item(client, media_type, entry)
-            for entry in items_entries(client, media_type, ids, _properties(media_type, details))]
+            for entry in items_entries(client, media_type, ids, properties)]
 
 
 def item_of(client, media_type, item_id, details=()):
@@ -448,7 +420,8 @@ def item_of(client, media_type, item_id, details=()):
     _, _, method, id_param, key = METHODS[media_type]
     try:
         found = client.call(method, **{id_param: _id(item_id),
-                                       'properties': _properties(media_type, details)})
+                                       'properties': client.features.properties(media_type,
+                                                                                details)})
     except Unsupported:
         return None
     except RpcError as e:

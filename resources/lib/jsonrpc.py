@@ -5,6 +5,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from features import Features
+
 TIMEOUT = 10
 # JSON-RPC's code for invalid parameters, which Kodi also answers for an id it doesn't have
 INVALID_PARAMS = -32602
@@ -29,6 +31,7 @@ class Client:
             token = base64.b64encode(f'{username}:{password}'.encode()).decode()
             self.auth = f'Basic {token}'
         self.base = f'http://{host}:{port}/'
+        self._features = None
 
     def _post(self, payload):
         if not self.host:
@@ -69,6 +72,14 @@ class Client:
             else:
                 results.append(answer.get('result'))
         return results
+
+    @property
+    def features(self):
+        """What the server's JSON-RPC version offers, asked once."""
+        if self._features is None:
+            found = self.call('JSONRPC.Version')['version']
+            self._features = Features((found['major'], found['minor'], found['patch']))
+        return self._features
 
     def ping(self):
         try:
