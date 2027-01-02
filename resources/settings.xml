@@ -64,6 +64,11 @@
           <default>true</default>
           <control type="toggle"/>
         </setting>
+        <setting id="content_music" type="boolean" label="30014">
+          <level>0</level>
+          <default>true</default>
+          <control type="toggle"/>
+        </setting>
       </group>
     </category>
   </section>

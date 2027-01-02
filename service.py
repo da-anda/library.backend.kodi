@@ -1,9 +1,10 @@
-"""A library backend showing the video library of another Kodi, read through its JSON-RPC API.
+"""A library backend showing the video and music library of another Kodi, read through its
+JSON-RPC API.
 
 It answers what maps onto JSON-RPC's filters, sorts and limits and refuses the rest, and writes
-the play state of movies, episodes and music videos back to the other Kodi. They play from the
-other Kodi's web server (/vfs/), and its art is given relative to it (/image/), so the credentials
-only go to Kodi through describeAccess() and resolveSource().
+the play state of movies, episodes, music videos and songs back to the other Kodi. They play from
+the other Kodi's web server (/vfs/), and its art is given relative to it (/image/), so the
+credentials only go to Kodi through describeAccess() and resolveSource().
 """
 import os
 import re
@@ -22,15 +23,24 @@ sys.path.insert(0, os.path.join(xbmcvfs.translatePath(ADDON.getAddonInfo('path')
 from jsonrpc import Client, RpcError, Unreachable  # noqa: E402
 from listing import answer, item_of  # noqa: E402
 
-CONTENT_TYPES = ('movies', 'tvshows', 'musicvideos')
+CONTENT_TYPES = ('movies', 'tvshows', 'musicvideos', 'music')
 # The content type Kodi's media types belong to; the settings turn content types on and off
 CONTENT_OF = {'movie': 'movies', 'set': 'movies', 'tvshow': 'tvshows', 'season': 'tvshows',
-              'episode': 'tvshows', 'musicvideo': 'musicvideos'}
+              'episode': 'tvshows', 'musicvideo': 'musicvideos', 'artist': 'music',
+              'album': 'music', 'song': 'music'}
 # How often it checks whether the server can be reached, in seconds
 CHECK_INTERVAL = 60
 SETTERS = {'movie': ('VideoLibrary.SetMovieDetails', 'movieid'),
            'episode': ('VideoLibrary.SetEpisodeDetails', 'episodeid'),
-           'musicvideo': ('VideoLibrary.SetMusicVideoDetails', 'musicvideoid')}
+           'musicvideo': ('VideoLibrary.SetMusicVideoDetails', 'musicvideoid'),
+           'song': ('AudioLibrary.SetSongDetails', 'songid')}
+# The types that keep a resume point
+RESUMES = ('movie', 'episode', 'musicvideo')
+# The holders whose counts change with an item: the details method, its id parameter and result
+# key, and the property and type of each holder
+HOLDERS = {'episode': ('VideoLibrary.GetEpisodeDetails', 'episodeid', 'episodedetails',
+                       {'seasonid': 'season', 'tvshowid': 'tvshow'}),
+           'song': ('AudioLibrary.GetSongDetails', 'songid', 'songdetails', {'albumid': 'album'})}
 
 
 def log(message, level=xbmc.LOGINFO):
@@ -142,23 +152,25 @@ class Backend(kodilibrary.Backend):
         if changes.hasLastPlayed():
             # W3C to the "YYYY-MM-DD HH:MM:SS" JSON-RPC takes; empty clears it
             params['lastplayed'] = changes.getLastPlayed()[:19].replace('T', ' ')
-        if changes.hasResumePoint():
+        if changes.hasResumePoint() and media_type in RESUMES:
             params['resume'] = {'position': changes.getResumePosition(),
                                 'total': changes.getResumeTotal()}
         calls = [(method, params)]
-        if media_type == 'episode':
-            calls.append(('VideoLibrary.GetEpisodeDetails',
-                          {'episodeid': int(item_id), 'properties': ['seasonid', 'tvshowid']}))
+        if media_type in HOLDERS:
+            details, holder_id_param, _, holders = HOLDERS[media_type]
+            calls.append((details, {holder_id_param: int(item_id),
+                                    'properties': sorted(holders)}))
         results = self._call(self.client.batch, calls)
         if isinstance(results[0], RpcError):
             raise results[0]
         # The server sends no notifications over HTTP, so the backend reports what it stored,
-        # with the season and show whose watched counts change with an episode
+        # with the holders whose counts change with it
         changed = [reference]
-        if media_type == 'episode' and not isinstance(results[1], RpcError):
-            episode = results[1]['episodedetails']
-            changed += [kodilibrary.Reference('season', str(episode['seasonid'])),
-                        kodilibrary.Reference('tvshow', str(episode['tvshowid']))]
+        if media_type in HOLDERS and not isinstance(results[1], RpcError):
+            _, _, key, holders = HOLDERS[media_type]
+            entry = results[1][key]
+            changed += [kodilibrary.Reference(holder_type, str(entry[field]))
+                        for field, holder_type in holders.items() if entry.get(field, -1) > 0]
         self.notifyChanged(changed, ['progress'])
 
 

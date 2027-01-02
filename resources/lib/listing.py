@@ -1,9 +1,10 @@
-"""Answers Kodi's listing and item requests from the other Kodi's video library."""
-from collections import namedtuple
-
+"""Answers Kodi's listing and item requests from the other Kodi's video library, and hands those
+of its music library to music.py."""
 import kodilibrary
 import xbmc
 
+import music
+from common import Credited, library_id, set_art, set_ratings, set_total, with_page
 from jsonrpc import INVALID_PARAMS, RpcError
 from query import Query, Unsupported, combine, limits_of, rule, sort_of
 
@@ -41,9 +42,6 @@ CREDITS = {'movie': {'actor': 'cast', 'director': 'director', 'writer': 'writer'
            'episode': {'actor': 'cast', 'director': 'director', 'writer': 'writer'},
            'musicvideo': {'artist': 'artist', 'director': 'director'}}
 
-# A node of a listing between people and items, with the person's link to the item
-Credited = namedtuple('Credited', 'item role label position')
-
 # JSON-RPC properties and the item setters they go to
 TEXTS = {'sorttitle': 'setSortTitle', 'originaltitle': 'setOriginalTitle',
          'plot': 'setDescription', 'dateadded': 'setAdded'}
@@ -51,32 +49,6 @@ TEXTS = {'sorttitle': 'setSortTitle', 'originaltitle': 'setOriginalTitle',
 PEOPLE = {'director': 'director', 'writer': 'writer', 'artist': 'artist'}
 # JSON-RPC properties giving the values of category types; the server has no ids for them
 CATEGORIES = {'genre': 'genre', 'studio': 'studio', 'country': 'country'}
-
-
-def _id(value):
-    """A library id of the server; the ids this backend gives are its ids as text."""
-    try:
-        return int(value)
-    except ValueError:
-        raise Unsupported(f'id {value}') from None
-
-
-def _votes(value):
-    try:
-        return int(str(value).replace(',', ''))
-    except ValueError:
-        return 0
-
-
-def _set_ratings(item, entry):
-    ratings = entry.get('ratings')
-    if ratings:
-        default = next((name for name, r in ratings.items() if r.get('default')),
-                       next(iter(ratings)))
-        for name, r in ratings.items():
-            item.setRating(name, r.get('rating', 0.0), r.get('votes', 0), name == default)
-    elif entry.get('rating'):
-        item.setRating('default', entry['rating'], _votes(entry.get('votes', 0)), True)
 
 
 def _add_streams(item, streams):
@@ -175,7 +147,7 @@ def _item(client, media_type, entry):
         item.setHasLinks('child', entry.get('season', 0))
     if entry.get('runtime'):
         item.setDuration(entry['runtime'])
-    _set_ratings(item, entry)
+    set_ratings(item, entry)
     if entry.get('userrating'):
         item.setUserRating(entry['userrating'])
     resume = entry.get('resume') or {}
@@ -197,11 +169,7 @@ def _item(client, media_type, entry):
         item.setSource(kodilibrary.Source(entry['file'], _kind_of(entry['file'])))
     if entry.get('streamdetails'):
         _add_streams(item, entry['streamdetails'])
-    # Episodes and seasons come with the art of their show and season ("tvshow.poster", ...)
-    art = {art_type: client.image_url(url) for art_type, url in entry.get('art', {}).items()
-           if url}
-    if art:
-        item.setArt(art)
+    set_art(client, item, entry)
     return item
 
 
@@ -248,8 +216,15 @@ def _credited(client, request, of):
             for name, thumb, each, character, order in _credits_of(entry, credits, role)]
 
 
-def _parent_filter(client, parent, media_type):
-    """The rule narrowing a listing to the children of a value node or set."""
+def _person_name(client, person):
+    """The name a person is credited by on videos; a music artist is named by its id."""
+    person_id = person.getId()
+    return music.artist_name(client, person_id) if person_id.startswith(music.ARTIST_ID) else \
+        person_id
+
+
+def _parent_filter(client, parent, media_type, person_name):
+    """The rule narrowing a listing to the children of a value node, a person or a set."""
     fields = client.features.rule_fields(media_type)
     kind, value = parent.getType(), parent.getId()
     if kind == 'category':
@@ -258,6 +233,7 @@ def _parent_filter(client, parent, media_type):
     if kind in VALUE_FIELDS:
         return rule(VALUE_FIELDS[kind], value, fields)
     if kind == 'person':
+        value = person_name
         role = parent.getRole()
         if role:
             if role not in ROLE_FIELDS:
@@ -266,25 +242,10 @@ def _parent_filter(client, parent, media_type):
         return {'or': [rule(field, value, fields) for field in ROLE_FIELDS.values()
                        if field in fields]}
     if kind == 'set':
-        found = client.call('VideoLibrary.GetMovieSetDetails', setid=_id(value),
+        found = client.call('VideoLibrary.GetMovieSetDetails', setid=library_id(value),
                             properties=['title'])
         return rule('set', found['setdetails']['title'], fields)
     raise Unsupported(f'parent {kind}')
-
-
-def _set_total(request, found):
-    """The total JSON-RPC counts of a listing, without its page."""
-    total = (found.get('limits') or {}).get('total')
-    if total is not None:
-        request.setTotal(total)
-
-
-def _with_page(params, sort, limits):
-    if sort:
-        params['sort'] = sort
-    if limits:
-        params['limits'] = limits
-    return params
 
 
 def _list(client, request):
@@ -320,15 +281,15 @@ def _list(client, request):
         if kind == 'set':
             if of != 'movie':
                 raise Unsupported(f'sets of {of}')
-            params = _with_page({'properties': client.features.properties('set')}, sort, limits)
+            params = with_page({'properties': client.features.properties('set')}, sort, limits)
             found = client.call(METHODS['set'][0], **params)
-            _set_total(request, found)
+            set_total(request, found)
             return [_item(client, 'set', entry) for entry in found.get('sets', [])]
         if of not in ('movie', 'tvshow', 'musicvideo'):
             raise Unsupported(f'{kind}s of {of}')
         method, key = VALUE_METHODS[kind]
-        found = client.call(method, **_with_page({'type': of}, sort, limits))
-        _set_total(request, found)
+        found = client.call(method, **with_page({'type': of}, sort, limits))
+        set_total(request, found)
         if category:
             return [kodilibrary.Category(kind, value['label']) for value in found.get(key, [])]
         return [_value_item(value['label'], kind) for value in found.get(key, [])]
@@ -343,43 +304,44 @@ def _list(client, request):
     properties = client.features.properties(kind, request.getDetails())
     # A person's items come with the person's link to each of them
     person = parent if parent and parent.getType() == 'person' else None
+    person_name = _person_name(client, person) if person else ''
     if person:
         properties = sorted(set(properties) | set(CREDITS.get(kind, {}).values()))
-    params = _with_page({'properties': properties}, sort, limits)
+    params = with_page({'properties': properties}, sort, limits)
     filters = [query.filter]
     parent_type = parent.getType() if parent else None
     if parent_type == 'tvshow' and kind == 'episode' and not request.isRecursive():
         raise Unsupported('episodes directly below a tvshow')
     if parent_type == 'tvshow' and kind in ('season', 'episode'):
-        params['tvshowid'] = _id(parent.getId())
+        params['tvshowid'] = library_id(parent.getId())
     elif parent_type == 'season' and kind == 'episode':
-        season = client.call('VideoLibrary.GetSeasonDetails', seasonid=_id(parent.getId()),
+        season = client.call('VideoLibrary.GetSeasonDetails', seasonid=library_id(parent.getId()),
                              properties=['season', 'tvshowid'])['seasondetails']
         params['tvshowid'] = season['tvshowid']
         params['season'] = season['season']
     elif parent:
-        filters.append(_parent_filter(client, parent, kind))
+        filters.append(_parent_filter(client, parent, kind, person_name))
     combined = combine(*filters)
     if combined:
         # GetSeasons takes no filter; Query and rule() refuse rules for seasons before this
         params['filter'] = combined
     method, key = METHODS[kind][:2]
     found = client.call(method, **params)
-    _set_total(request, found)
+    set_total(request, found)
     if person:
         # Once per role the person has on the item
         return [Credited(_item(client, kind, entry), each, character, order)
                 for entry in found.get(key, [])
                 for name, _, each, character, order in _credits_of(
                     entry, CREDITS.get(kind, {}), person.getRole())
-                if name == person.getId()]
+                if name == person_name]
     return [_item(client, kind, entry) for entry in found.get(key, [])]
 
 
 def answer(client, request):
     """Adds the request's items to it, or refuses it. Returns a short description for the log."""
     try:
-        items = _list(client, request)
+        items = (music.list_items if music.handles(request) else _list)(client, request)
     except Unsupported as e:
         request.refuse()
         return f'refused: {e}'
@@ -398,7 +360,7 @@ def items_entries(client, media_type, ids, properties):
     if media_type not in METHODS:
         raise Unsupported(f'ids of {media_type}')
     _, _, method, id_param, key = METHODS[media_type]
-    results = client.batch([(method, {id_param: _id(item_id), 'properties': properties})
+    results = client.batch([(method, {id_param: library_id(item_id), 'properties': properties})
                             for item_id in ids])
     entries = []
     for result in results:
@@ -419,14 +381,16 @@ def items_of(client, media_type, ids, details=()):
 
 def item_of(client, media_type, item_id, details=()):
     """The item of a type with an id; None if the server doesn't have it."""
+    if music.owns(media_type, item_id):
+        return music.item_of(client, media_type, item_id, details)
     if media_type == 'person':
-        # Kodi names people by their name
+        # Kodi names people of videos by their name
         return _value_item(item_id, 'person')
     if media_type not in METHODS:
         return None
     _, _, method, id_param, key = METHODS[media_type]
     try:
-        found = client.call(method, **{id_param: _id(item_id),
+        found = client.call(method, **{id_param: library_id(item_id),
                                        'properties': client.features.properties(media_type,
                                                                                 details)})
     except Unsupported:

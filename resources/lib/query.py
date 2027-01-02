@@ -20,7 +20,8 @@ OPERATORS = {'contains', 'doesnotcontain', 'is', 'isnot', 'startswith', 'endswit
 SORTS = {'label', 'title', 'sorttitle', 'originaltitle', 'year', 'rating', 'userrating', 'votes',
          'top250', 'mpaa', 'studio', 'country', 'genre', 'dateadded', 'lastplayed', 'playcount',
          'time', 'episode', 'season', 'totalepisodes', 'watchedepisodes', 'tvshowtitle',
-         'tvshowstatus', 'productioncode', 'random'}
+         'tvshowstatus', 'productioncode', 'random', 'artist', 'album', 'track', 'albumtype',
+         'originaldate', 'totaldiscs', 'bpm'}
 
 
 def _filter(node, fields):

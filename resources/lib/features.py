@@ -24,6 +24,19 @@ PROPERTIES = {
     'musicvideo': ['title', 'artist', 'album', 'track', 'genre', 'year', 'director', 'studio',
                    'plot', 'premiered', 'runtime', 'rating', 'userrating', 'playcount',
                    'lastplayed', 'resume', 'dateadded', 'art', 'file', 'uniqueid'],
+    'album': ['title', 'description', 'artist', 'artistid', 'genre', 'theme', 'mood', 'style',
+              'albumlabel', 'rating', 'votes', 'userrating', 'year', 'releasedate',
+              'originaldate', 'releasetype', 'compilation', 'isboxset', 'albumduration',
+              'playcount', 'lastplayed', 'dateadded', 'musicbrainzalbumid',
+              'musicbrainzreleasegroupid', 'art'],
+    'song': ['title', 'artist', 'artistid', 'albumartist', 'albumartistid', 'album', 'albumid',
+             'genre', 'year', 'releasedate', 'track', 'disc', 'duration', 'rating', 'votes',
+             'userrating', 'playcount', 'lastplayed', 'dateadded', 'comment', 'bpm',
+             'musicbrainztrackid', 'file', 'art'],
+    # Artists, the people of music; their name comes with every artist
+    'artist': ['sortname', 'description', 'genre', 'mood', 'style', 'instrument', 'born',
+               'formed', 'died', 'disbanded', 'type', 'gender', 'disambiguation',
+               'musicbrainzartistid', 'dateadded', 'art'],
 }
 # Properties added later, and the version that added them
 ADDED_PROPERTIES = {'tvshow': {'status': (13, 12, 0)}}
@@ -32,7 +45,10 @@ DETAILS = {'movie': {'people': 'cast', 'ratings': 'ratings', 'tags': 'tag',
                      'streamdetails': 'streamdetails'},
            'tvshow': {'people': 'cast', 'ratings': 'ratings', 'tags': 'tag'},
            'episode': {'people': 'cast', 'ratings': 'ratings', 'streamdetails': 'streamdetails'},
-           'musicvideo': {'tags': 'tag', 'streamdetails': 'streamdetails'}}
+           'musicvideo': {'tags': 'tag', 'streamdetails': 'streamdetails'},
+           'song': {'people': 'contributors'}}
+# What an item asked for on its own also carries, such as for its info dialog
+ITEM_PROPERTIES = {'song': ['lyrics']}
 
 # The rule fields of smart playlists a query may use, per listed type. Paths, sources, playlists
 # and virtual folders name things of this Kodi, so they are left out.
@@ -51,7 +67,21 @@ RULE_FIELDS = {
     'musicvideo': {'title', 'genre', 'album', 'year', 'artist', 'playcount', 'lastplayed',
                    'rating', 'userrating', 'time', 'director', 'studio', 'plot', 'tag',
                    'dateadded'},
+    'album': {'genre', 'album', 'disctitle', 'totaldiscs', 'isboxset', 'artist', 'albumartist',
+              'year', 'originalyear', 'albumduration', 'review', 'themes', 'moods', 'styles',
+              'compilation', 'type', 'label', 'rating', 'userrating', 'playcount', 'lastplayed',
+              'albumstatus', 'dateadded', 'datemodified', 'datenew'},
+    'song': {'genre', 'album', 'disctitle', 'artist', 'albumartist', 'title', 'year',
+             'originalyear', 'time', 'tracknumber', 'playcount', 'lastplayed', 'rating',
+             'userrating', 'comment', 'moods', 'bpm', 'samplerate', 'bitrate', 'channels',
+             'dateadded', 'datemodified', 'datenew'},
+    'artist': {'artist', 'genre', 'moods', 'styles', 'instruments', 'biography', 'artisttype',
+               'gender', 'disambiguation', 'born', 'bandformed', 'disbanded', 'died', 'role',
+               'dateadded', 'datemodified', 'datenew'},
 }
+
+# What Kodi can do with the items of a type, of the capabilities the add-on declares
+CAPABILITIES = {'song': ['progress']}
 
 
 class Features:
@@ -68,6 +98,14 @@ class Features:
         wanted = DETAILS.get(media_type, {})
         return (PROPERTIES[media_type] + self._since(ADDED_PROPERTIES.get(media_type, {})) +
                 sorted({wanted[d] for d in details if d in wanted}))
+
+    def item_properties(self, media_type, details=()):
+        """The properties to ask an item of a type with on its own."""
+        return self.properties(media_type, details) + ITEM_PROPERTIES.get(media_type, [])
+
+    def capabilities(self, media_type):
+        """The capabilities the items of a type have on this server."""
+        return CAPABILITIES.get(media_type, [])
 
     def rule_fields(self, media_type):
         """The rule fields a query for items of a type may use."""
