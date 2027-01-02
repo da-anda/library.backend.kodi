@@ -411,3 +411,23 @@ def item_of(client, media_type, item_id, details=()):
     except Unsupported:
         return None
     return items[0] if items else None
+
+
+def held_items(client, media_type, item_id):
+    """The episodes or movies a TV show, season or set holds, and the seasons and shows between,
+    as (type, id) of the server."""
+    if media_type == 'set':
+        found = client.call('VideoLibrary.GetMovieSetDetails', setid=library_id(item_id),
+                            movies={'properties': []})
+        return [('movie', m['movieid']) for m in found['setdetails'].get('movies') or []], []
+    params = {'properties': ['seasonid', 'tvshowid']}
+    if media_type == 'season':
+        season = client.call('VideoLibrary.GetSeasonDetails', seasonid=library_id(item_id),
+                             properties=['season', 'tvshowid'])['seasondetails']
+        params.update(tvshowid=season['tvshowid'], season=season['season'])
+    else:
+        params['tvshowid'] = library_id(item_id)
+    episodes = client.call('VideoLibrary.GetEpisodes', **params).get('episodes') or []
+    between = {('season', e['seasonid']) for e in episodes} | \
+        {('tvshow', e['tvshowid']) for e in episodes}
+    return [('episode', e['episodeid']) for e in episodes], sorted(between)

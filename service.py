@@ -21,7 +21,8 @@ sys.path.insert(0, os.path.join(xbmcvfs.translatePath(ADDON.getAddonInfo('path')
                                 'lib'))
 
 from jsonrpc import Client, RpcError, Unreachable  # noqa: E402
-from listing import answer, item_of  # noqa: E402
+from features import HOLDER_TYPES  # noqa: E402
+from listing import answer, held_items, item_of  # noqa: E402
 from music import server_id  # noqa: E402
 
 CONTENT_TYPES = ('movies', 'tvshows', 'musicvideos', 'music')
@@ -138,7 +139,9 @@ class Backend(kodilibrary.Backend):
     def update(self, reference, changes):
         media_type, item_id = reference.getType(), reference.getId()
         kind = 'artist' if media_type == 'person' else media_type
-        # Kodi marks shows, seasons and sets through their episodes and movies
+        if kind in HOLDER_TYPES and changes.hasPlayCount():
+            self._mark(reference, changes)
+            return
         setter = self.client.features.setter(kind)
         if not setter:
             raise RuntimeError(f'nothing of a {media_type} is stored')
@@ -185,6 +188,31 @@ class Backend(kodilibrary.Backend):
                         for field, holder_type in holders.items() if entry.get(field, -1) > 0]
         self.notifyChanged(changed, aspects)
 
+
+    def _mark(self, reference, changes):
+        """Marks a TV show, season or set played or unplayed as a whole (declared as holders in
+        addon.xml): every episode or movie in it, in one request, with its resume point reset as
+        Kodi does when it marks its own items. They are reported with the holder."""
+        held, between = self._call(held_items, self.client, reference.getType(),
+                                   reference.getId())
+        values = {'playcount': changes.getPlayCount(), 'resume': {'position': 0, 'total': 0}}
+        if changes.hasLastPlayed():
+            values['lastplayed'] = changes.getLastPlayed()[:19].replace('T', ' ')
+        calls = []
+        for media_type, item_id in held:
+            method, id_param, _ = self.client.features.setter(media_type)
+            calls.append((method, {id_param: item_id, **values}))
+        failed = next((r for r in self._call(self.client.batch, calls)
+                       if isinstance(r, RpcError)), None)
+        if failed:
+            raise failed
+        log(f'update {reference.getType()}/{reference.getId()}: '
+            f'{"played" if changes.getPlayCount() > 0 else "unplayed"}, {len(held)} items')
+        references = [kodilibrary.Reference(t, str(i)) for t, i in held + between]
+        self.notifyChanged([reference] + [r for r in references
+                                          if (r.getType(), r.getId()) !=
+                                          (reference.getType(), reference.getId())],
+                           ['progress'])
 
 class Settings(xbmc.Monitor):
     def __init__(self, backend):

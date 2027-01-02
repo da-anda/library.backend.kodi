@@ -103,7 +103,7 @@ SETTERS = {
 }
 # Changes stored from a later version on, by their parameter
 ADDED_SETTER_PARAMS = {'set': {'sorttitle': (14, 1, 0)}}
-# The holders Kodi marks through their items; their play state is that of their items
+# The holders marked played or unplayed as a whole, through the items they hold
 HOLDER_TYPES = ('tvshow', 'season', 'set')
 
 
