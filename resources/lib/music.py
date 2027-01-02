@@ -46,6 +46,11 @@ def _artist_id(person_id):
     return library_id(person_id[len(ARTIST_ID):])
 
 
+def server_id(item_id):
+    """The server's id of an item Kodi names, an artist's without its mark."""
+    return _artist_id(item_id) if item_id.startswith(ARTIST_ID) else library_id(item_id)
+
+
 def artist_name(client, person_id):
     """The name of an artist, by its id as a person."""
     found = client.call('AudioLibrary.GetArtistDetails', artistid=_artist_id(person_id))

@@ -170,6 +170,7 @@ def _item(client, media_type, entry):
     if entry.get('streamdetails'):
         _add_streams(item, entry['streamdetails'])
     set_art(client, item, entry)
+    item.setCapabilities(client.features.capabilities(media_type))
     return item
 
 

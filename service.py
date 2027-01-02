@@ -22,6 +22,7 @@ sys.path.insert(0, os.path.join(xbmcvfs.translatePath(ADDON.getAddonInfo('path')
 
 from jsonrpc import Client, RpcError, Unreachable  # noqa: E402
 from listing import answer, item_of  # noqa: E402
+from music import server_id  # noqa: E402
 
 CONTENT_TYPES = ('movies', 'tvshows', 'musicvideos', 'music')
 # The content type Kodi's media types belong to; the settings turn content types on and off
@@ -30,12 +31,6 @@ CONTENT_OF = {'movie': 'movies', 'set': 'movies', 'tvshow': 'tvshows', 'season':
               'album': 'music', 'song': 'music'}
 # How often it checks whether the server can be reached, in seconds
 CHECK_INTERVAL = 60
-SETTERS = {'movie': ('VideoLibrary.SetMovieDetails', 'movieid'),
-           'episode': ('VideoLibrary.SetEpisodeDetails', 'episodeid'),
-           'musicvideo': ('VideoLibrary.SetMusicVideoDetails', 'musicvideoid'),
-           'song': ('AudioLibrary.SetSongDetails', 'songid')}
-# The types that keep a resume point
-RESUMES = ('movie', 'episode', 'musicvideo')
 # The holders whose counts change with an item: the details method, its id parameter and result
 # key, and the property and type of each holder
 HOLDERS = {'episode': ('VideoLibrary.GetEpisodeDetails', 'episodeid', 'episodedetails',
@@ -142,21 +137,38 @@ class Backend(kodilibrary.Backend):
 
     def update(self, reference, changes):
         media_type, item_id = reference.getType(), reference.getId()
+        kind = 'artist' if media_type == 'person' else media_type
         # Kodi marks shows, seasons and sets through their episodes and movies
-        if media_type not in SETTERS:
-            raise RuntimeError(f'no play state for a {media_type}')
-        method, id_param = SETTERS[media_type]
-        params = {id_param: int(item_id)}
+        setter = self.client.features.setter(kind)
+        if not setter:
+            raise RuntimeError(f'nothing of a {media_type} is stored')
+        method, id_param, stored = setter
+        wanted = {}
         if changes.hasPlayCount():
-            params['playcount'] = changes.getPlayCount()
+            wanted['playcount'] = changes.getPlayCount()
         if changes.hasLastPlayed():
             # W3C to the "YYYY-MM-DD HH:MM:SS" JSON-RPC takes; empty clears it
-            params['lastplayed'] = changes.getLastPlayed()[:19].replace('T', ' ')
-        if changes.hasResumePoint() and media_type in RESUMES:
-            params['resume'] = {'position': changes.getResumePosition(),
+            wanted['lastplayed'] = changes.getLastPlayed()[:19].replace('T', ' ')
+        if changes.hasResumePoint() and 'resume' in stored:
+            wanted['resume'] = {'position': changes.getResumePosition(),
                                 'total': changes.getResumeTotal()}
+        progress = bool(wanted)
+        if changes.hasUserRating():
+            wanted['userrating'] = changes.getUserRating()
+        if changes.hasTitle():
+            wanted['title'] = changes.getTitle()
+        if changes.hasSortTitle():
+            wanted['sorttitle'] = changes.getSortTitle()
+        refused = sorted(set(wanted) - set(stored))
+        if refused:
+            raise RuntimeError(f'the server stores no {", ".join(refused)} of a {media_type}')
+        params = {id_param: server_id(item_id)}
+        params.update((stored[change], value) for change, value in wanted.items())
+        aspects = [aspect for aspect, changed in (
+            ('progress', progress), ('userrating', 'userrating' in wanted),
+            ('editdetails', 'title' in wanted or 'sorttitle' in wanted)) if changed]
         calls = [(method, params)]
-        if media_type in HOLDERS:
+        if progress and media_type in HOLDERS:
             details, holder_id_param, _, holders = HOLDERS[media_type]
             calls.append((details, {holder_id_param: int(item_id),
                                     'properties': sorted(holders)}))
@@ -166,12 +178,12 @@ class Backend(kodilibrary.Backend):
         # The server sends no notifications over HTTP, so the backend reports what it stored,
         # with the holders whose counts change with it
         changed = [reference]
-        if media_type in HOLDERS and not isinstance(results[1], RpcError):
+        if len(results) > 1 and not isinstance(results[1], RpcError):
             _, _, key, holders = HOLDERS[media_type]
             entry = results[1][key]
             changed += [kodilibrary.Reference(holder_type, str(entry[field]))
                         for field, holder_type in holders.items() if entry.get(field, -1) > 0]
-        self.notifyChanged(changed, ['progress'])
+        self.notifyChanged(changed, aspects)
 
 
 class Settings(xbmc.Monitor):

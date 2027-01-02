@@ -80,8 +80,31 @@ RULE_FIELDS = {
                'dateadded', 'datemodified', 'datenew'},
 }
 
-# What Kodi can do with the items of a type, of the capabilities the add-on declares
-CAPABILITIES = {'song': ['progress']}
+# Per type: the method storing its changes, the method's id parameter, and the changes it stores by
+# the parameter taking them
+_PROGRESS = {'playcount': 'playcount', 'lastplayed': 'lastplayed', 'resume': 'resume'}
+_USER_RATING = {'userrating': 'userrating'}
+_TITLES = {'title': 'title', 'sorttitle': 'sorttitle'}
+SETTERS = {
+    'movie': ('VideoLibrary.SetMovieDetails', 'movieid', {**_PROGRESS, **_USER_RATING, **_TITLES}),
+    'tvshow': ('VideoLibrary.SetTVShowDetails', 'tvshowid', {**_USER_RATING, **_TITLES}),
+    'season': ('VideoLibrary.SetSeasonDetails', 'seasonid', {**_USER_RATING, 'title': 'title'}),
+    'episode': ('VideoLibrary.SetEpisodeDetails', 'episodeid',
+                {**_PROGRESS, **_USER_RATING, 'title': 'title'}),
+    'set': ('VideoLibrary.SetMovieSetDetails', 'setid', {'title': 'title'}),
+    'musicvideo': ('VideoLibrary.SetMusicVideoDetails', 'musicvideoid',
+                   {**_PROGRESS, **_USER_RATING, 'title': 'title'}),
+    'album': ('AudioLibrary.SetAlbumDetails', 'albumid', {**_USER_RATING, 'title': 'title'}),
+    'song': ('AudioLibrary.SetSongDetails', 'songid',
+             {'playcount': 'playcount', 'lastplayed': 'lastplayed', **_USER_RATING,
+              'title': 'title'}),
+    'artist': ('AudioLibrary.SetArtistDetails', 'artistid',
+               {'title': 'artist', 'sorttitle': 'sortname'}),
+}
+# Changes stored from a later version on, by their parameter
+ADDED_SETTER_PARAMS = {'set': {'sorttitle': (14, 1, 0)}}
+# The holders Kodi marks through their items; their play state is that of their items
+HOLDER_TYPES = ('tvshow', 'season', 'set')
 
 
 class Features:
@@ -103,9 +126,27 @@ class Features:
         """The properties to ask an item of a type with on its own."""
         return self.properties(media_type, details) + ITEM_PROPERTIES.get(media_type, [])
 
+    def setter(self, media_type):
+        """The method storing the changes of items of a type, its id parameter and the changes it
+        stores by their parameters; None if nothing of them is stored."""
+        if media_type not in SETTERS:
+            return None
+        method, id_param, params = SETTERS[media_type]
+        added = ADDED_SETTER_PARAMS.get(media_type, {})
+        return method, id_param, {**params, **{name: name for name in self._since(added)}}
+
     def capabilities(self, media_type):
-        """The capabilities the items of a type have on this server."""
-        return CAPABILITIES.get(media_type, [])
+        """The capabilities the items of a type have on this server, of those the add-on
+        declares."""
+        stored = (self.setter(media_type) or ('', '', {}))[2]
+        capabilities = []
+        if 'playcount' in stored or media_type in HOLDER_TYPES:
+            capabilities.append('progress')
+        if 'userrating' in stored:
+            capabilities.append('userrating')
+        if 'title' in stored:
+            capabilities.append('editdetails')
+        return capabilities
 
     def rule_fields(self, media_type):
         """The rule fields a query for items of a type may use."""
