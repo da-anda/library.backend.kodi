@@ -103,6 +103,11 @@ SETTERS = {
 }
 # Changes stored from a later version on, by their parameter
 ADDED_SETTER_PARAMS = {'set': {'sorttitle': (14, 1, 0)}}
+# Per type: the method removing an item from the library (its files stay), and its id parameter
+REMOVERS = {'movie': ('VideoLibrary.RemoveMovie', 'movieid'),
+            'tvshow': ('VideoLibrary.RemoveTVShow', 'tvshowid'),
+            'episode': ('VideoLibrary.RemoveEpisode', 'episodeid'),
+            'musicvideo': ('VideoLibrary.RemoveMusicVideo', 'musicvideoid')}
 # The holders marked played or unplayed as a whole, through the items they hold
 HOLDER_TYPES = ('tvshow', 'season', 'set')
 
@@ -135,6 +140,10 @@ class Features:
         added = ADDED_SETTER_PARAMS.get(media_type, {})
         return method, id_param, {**params, **{name: name for name in self._since(added)}}
 
+    def remover(self, media_type):
+        """The method removing an item of a type and its id parameter; None if none can be."""
+        return REMOVERS.get(media_type)
+
     def capabilities(self, media_type):
         """The capabilities the items of a type have on this server, of those the add-on
         declares."""
@@ -146,6 +155,8 @@ class Features:
             capabilities.append('userrating')
         if 'title' in stored:
             capabilities.append('editdetails')
+        if self.remover(media_type):
+            capabilities.append('delete')
         return capabilities
 
     def rule_fields(self, media_type):

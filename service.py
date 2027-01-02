@@ -88,9 +88,9 @@ class Backend(kodilibrary.Backend):
     def check(self):
         self.set_online(self.client.ping())
 
-    def _call(self, function, *args):
+    def _call(self, function, *args, **kwargs):
         try:
-            return function(*args)
+            return function(*args, **kwargs)
         except Unreachable as e:
             log(f'server unreachable: {e}', xbmc.LOGWARNING)
             self.set_online(False)
@@ -170,23 +170,11 @@ class Backend(kodilibrary.Backend):
         aspects = [aspect for aspect, changed in (
             ('progress', progress), ('userrating', 'userrating' in wanted),
             ('editdetails', 'title' in wanted or 'sorttitle' in wanted)) if changed]
-        calls = [(method, params)]
-        if progress and media_type in HOLDERS:
-            details, holder_id_param, _, holders = HOLDERS[media_type]
-            calls.append((details, {holder_id_param: int(item_id),
-                                    'properties': sorted(holders)}))
-        results = self._call(self.client.batch, calls)
-        if isinstance(results[0], RpcError):
-            raise results[0]
+        self._call(self.client.call, method, **params)
         # The server sends no notifications over HTTP, so the backend reports what it stored,
         # with the holders whose counts change with it
-        changed = [reference]
-        if len(results) > 1 and not isinstance(results[1], RpcError):
-            _, _, key, holders = HOLDERS[media_type]
-            entry = results[1][key]
-            changed += [kodilibrary.Reference(holder_type, str(entry[field]))
-                        for field, holder_type in holders.items() if entry.get(field, -1) > 0]
-        self.notifyChanged(changed, aspects)
+        holders = self._holders(media_type, params[id_param]) if progress else []
+        self.notifyChanged([reference] + holders, aspects)
 
 
     def _mark(self, reference, changes):
@@ -213,6 +201,34 @@ class Backend(kodilibrary.Backend):
                                           if (r.getType(), r.getId()) !=
                                           (reference.getType(), reference.getId())],
                            ['progress'])
+
+    def remove(self, reference):
+        media_type = reference.getType()
+        remover = self.client.features.remover(media_type)
+        if not remover:
+            raise RuntimeError(f'a {media_type} can\'t be removed')
+        method, id_param = remover
+        item_id = server_id(reference.getId())
+        holders = self._holders(media_type, item_id)
+        self._call(self.client.call, method, **{id_param: item_id})
+        log(f'remove {media_type}/{item_id}')
+        self.notifyRemoved([reference])
+        if holders:
+            # Their counts changed
+            self.notifyChanged(holders)
+
+    def _holders(self, media_type, item_id):
+        """The holders whose counts change with an item, such as an episode's season and show."""
+        if media_type not in HOLDERS:
+            return []
+        method, id_param, key, holders = HOLDERS[media_type]
+        try:
+            entry = self._call(self.client.call, method,
+                               **{id_param: item_id, 'properties': sorted(holders)})[key]
+        except RpcError:
+            return []
+        return [kodilibrary.Reference(holder_type, str(entry[field]))
+                for field, holder_type in holders.items() if entry.get(field, -1) > 0]
 
 class Settings(xbmc.Monitor):
     def __init__(self, backend):
