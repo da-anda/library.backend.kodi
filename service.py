@@ -162,6 +162,11 @@ class Backend(kodilibrary.Backend):
             wanted['title'] = changes.getTitle()
         if changes.hasSortTitle():
             wanted['sorttitle'] = changes.getSortTitle()
+        art_types = changes.getArtTypes()
+        if art_types:
+            # The server's own URLs; an empty image removes it
+            wanted['art'] = {art_type: self.client.image_source(changes.getArt(art_type)) or None
+                             for art_type in art_types}
         refused = sorted(set(wanted) - set(stored))
         if refused:
             raise RuntimeError(f'the server stores no {", ".join(refused)} of a {media_type}')
@@ -169,6 +174,7 @@ class Backend(kodilibrary.Backend):
         params.update((stored[change], value) for change, value in wanted.items())
         aspects = [aspect for aspect, changed in (
             ('progress', progress), ('userrating', 'userrating' in wanted),
+            ('chooseart', 'art' in wanted),
             ('editdetails', 'title' in wanted or 'sorttitle' in wanted)) if changed]
         self._call(self.client.call, method, **params)
         # The server sends no notifications over HTTP, so the backend reports what it stored,
@@ -229,6 +235,47 @@ class Backend(kodilibrary.Backend):
             return []
         return [kodilibrary.Reference(holder_type, str(entry[field]))
                 for field, holder_type in holders.items() if entry.get(field, -1) > 0]
+
+    def _art_item(self, reference):
+        """The method namespace and the item parameter of the server's images of an item."""
+        kind = 'artist' if reference.getType() == 'person' else reference.getType()
+        art = self.client.features.art(kind)
+        if not art:
+            raise RuntimeError(f'no images of a {reference.getType()} to choose from')
+        namespace, id_param = art
+        return namespace, {id_param: server_id(reference.getId())}
+
+    def listArtTypes(self, request):
+        """The type's default art types, those the item has, then those the server has images of
+        that the item doesn't use, as the server's own art dialog lists them."""
+        reference = request.getReference()
+        namespace, item = self._art_item(reference)
+        kind = 'artist' if reference.getType() == 'person' else reference.getType()
+        method, id_param, key = METHODS_OF[kind]
+        details, available = self._call(self.client.batch, [
+            (method, {id_param: item[id_param], 'properties': ['art']}),
+            (f'{namespace}.GetAvailableArtTypes', {'item': item})])
+        art_types = list(self.client.features.default_art_types(kind))
+        if not isinstance(details, RpcError):
+            # Without the art of its holders, such as "tvshow.poster" of an episode
+            art_types += [art_type for art_type, url in (details[key].get('art') or {}).items()
+                          if url and '.' not in art_type]
+        if not isinstance(available, RpcError):
+            art_types += available.get('availablearttypes') or []
+        art_types = list(dict.fromkeys(art_types))
+        for art_type in art_types:
+            request.addArtType(art_type)
+        log(f'art types of {reference.getType()}/{reference.getId()}: {art_types}')
+
+    def listArt(self, request):
+        namespace, item = self._art_item(request.getReference())
+        found = self._call(self.client.call, f'{namespace}.GetAvailableArt', item=item,
+                           arttype=request.getArtType())
+        images = found.get('availableart') or []
+        for image in images:
+            request.addImage(self.client.image_url(image['url']))
+        log(f'art {request.getArtType()} of {request.getReference().getType()}/'
+            f'{request.getReference().getId()}: {len(images)} images')
 
 class Settings(xbmc.Monitor):
     def __init__(self, backend):

@@ -94,6 +94,12 @@ class Client:
             return ''
         return f'image/{urllib.parse.quote(url, safe="")}'
 
+    def image_source(self, path):
+        """The server's URL of an image image_url() gave; other URLs as they are."""
+        if path.startswith('image/'):
+            return urllib.parse.unquote(path[len('image/'):])
+        return path
+
     def headers(self):
         """The headers every request of Kodi to the server needs."""
         return {'Authorization': self.auth} if self.auth else {}

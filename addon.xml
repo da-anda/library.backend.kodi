@@ -1,11 +1,12 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<addon id="library.backend.kodi" name="Kodi library backend" version="1.18.0" provider-name="da-anda">
+<addon id="library.backend.kodi" name="Kodi library backend" version="1.19.0" provider-name="da-anda">
   <requires>
     <import addon="xbmc.python" version="3.0.0"/>
   </requires>
   <extension point="kodi.library.backend" content="movies tvshows musicvideos music">
     <capability type="progress" holders="tvshow season set"/>
     <capability type="userrating"/>
+    <capability type="chooseart" addarttype="true"/>
     <capability type="editdetails"/>
     <capability type="delete"/>
   </extension>

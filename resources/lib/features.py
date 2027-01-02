@@ -101,6 +101,15 @@ SETTERS = {
     'artist': ('AudioLibrary.SetArtistDetails', 'artistid',
                {'title': 'artist', 'sorttitle': 'sortname'}),
 }
+# Per type with images to choose from: the namespace of its GetAvailableArt and GetAvailableArtTypes
+# and their item's id parameter; its setter stores the chosen image
+ART = {'movie': ('VideoLibrary', 'movieid'), 'tvshow': ('VideoLibrary', 'tvshowid'),
+       'season': ('VideoLibrary', 'seasonid'), 'episode': ('VideoLibrary', 'episodeid'),
+       'album': ('AudioLibrary', 'albumid'), 'artist': ('AudioLibrary', 'artistid')}
+# The art types the server offers for every item of a type, as its own art dialog does
+DEFAULT_ART_TYPES = {'movie': ['poster', 'fanart'], 'tvshow': ['poster', 'fanart', 'banner'],
+                     'season': ['poster', 'fanart', 'banner'], 'episode': ['thumb'],
+                     'album': ['thumb'], 'artist': ['thumb', 'fanart']}
 # Changes stored from a later version on, by their parameter
 ADDED_SETTER_PARAMS = {'set': {'sorttitle': (14, 1, 0)}}
 # Per type: the method removing an item from the library (its files stay), and its id parameter
@@ -138,7 +147,19 @@ class Features:
             return None
         method, id_param, params = SETTERS[media_type]
         added = ADDED_SETTER_PARAMS.get(media_type, {})
-        return method, id_param, {**params, **{name: name for name in self._since(added)}}
+        params = {**params, **{name: name for name in self._since(added)}}
+        if media_type in ART:
+            params['art'] = 'art'
+        return method, id_param, params
+
+    def art(self, media_type):
+        """The namespace of the methods offering images of items of a type, and their item's id
+        parameter; None if there are none to choose from."""
+        return ART.get(media_type)
+
+    def default_art_types(self, media_type):
+        """The art types every item of a type can have chosen."""
+        return DEFAULT_ART_TYPES.get(media_type, [])
 
     def remover(self, media_type):
         """The method removing an item of a type and its id parameter; None if none can be."""
@@ -153,6 +174,8 @@ class Features:
             capabilities.append('progress')
         if 'userrating' in stored:
             capabilities.append('userrating')
+        if 'art' in stored:
+            capabilities.append('chooseart')
         if 'title' in stored:
             capabilities.append('editdetails')
         if self.remover(media_type):
