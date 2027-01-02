@@ -30,6 +30,14 @@ msgctxt "#30005"
 msgid "Password"
 msgstr ""
 
+msgctxt "#30006"
+msgid "Notification port"
+msgstr ""
+
+msgctxt "#30007"
+msgid "The TCP port the other Kodi sends its notifications on, so changes made there show here at once. It needs \"Allow remote control from applications on other systems\" on the other Kodi."
+msgstr ""
+
 msgctxt "#30010"
 msgid "Content"
 msgstr ""

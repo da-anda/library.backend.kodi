@@ -45,6 +45,17 @@
             <hidden>true</hidden>
           </control>
         </setting>
+        <setting id="notification_port" type="integer" label="30006" help="30007">
+          <level>0</level>
+          <default>9090</default>
+          <constraints>
+            <minimum>1</minimum>
+            <maximum>65535</maximum>
+          </constraints>
+          <control type="edit" format="integer">
+            <heading>30006</heading>
+          </control>
+        </setting>
       </group>
     </category>
     <category id="content" label="30010">

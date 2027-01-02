@@ -10,6 +10,7 @@ import os
 import re
 import sys
 import threading
+import time
 
 import kodilibrary
 import xbmc
@@ -24,6 +25,7 @@ from jsonrpc import Client, RpcError, Unreachable  # noqa: E402
 from features import HOLDER_TYPES  # noqa: E402
 from listing import answer, held_items, item_of  # noqa: E402
 from music import server_id  # noqa: E402
+from notifications import change_of, read  # noqa: E402
 
 CONTENT_TYPES = ('movies', 'tvshows', 'musicvideos', 'music')
 # The content type Kodi's media types belong to; the settings turn content types on and off
@@ -32,6 +34,8 @@ CONTENT_OF = {'movie': 'movies', 'set': 'movies', 'tvshow': 'tvshows', 'season':
               'album': 'music', 'song': 'music'}
 # How often it checks whether the server can be reached, in seconds
 CHECK_INTERVAL = 60
+# For how long the server's notifications of items the backend stored are left out, in seconds
+OWN_WRITE_SECONDS = 10
 # The holders whose counts change with an item: the details method, its id parameter and result
 # key, and the property and type of each holder
 HOLDERS = {'episode': ('VideoLibrary.GetEpisodeDetails', 'episodeid', 'episodedetails',
@@ -47,6 +51,7 @@ def read_settings():
     addon = xbmcaddon.Addon()
     return {'host': addon.getSetting('host').strip(), 'port': addon.getSettingInt('port') or 8080,
             'username': addon.getSetting('username'), 'password': addon.getSetting('password'),
+            'notification_port': addon.getSettingInt('notification_port') or 9090,
             'content': {t for t in CONTENT_TYPES if addon.getSettingBool(f'content_{t}')}}
 
 
@@ -61,12 +66,15 @@ def instance_of(settings):
 class Backend(kodilibrary.Backend):
     def __init__(self):
         super().__init__()
+        self.lock = threading.Lock()
+        self.own_writes = {}
         self.online = True
         self.configure()
 
     def configure(self):
         self.settings = read_settings()
-        self.client = Client(**{k: v for k, v in self.settings.items() if k != 'content'})
+        self.client = Client(**{k: v for k, v in self.settings.items()
+                                if k not in ('content', 'notification_port')})
 
     def serves(self, kind, of=''):
         """Whether the settings let it serve items of a kind; listings of a content type turned
@@ -87,6 +95,19 @@ class Backend(kodilibrary.Backend):
 
     def check(self):
         self.set_online(self.client.ping())
+
+    def own_writes_of(self, references):
+        """Remembers items it is about to store, whose notifications from the server it leaves
+        out for a while."""
+        with self.lock:
+            now = time.monotonic()
+            for reference in references:
+                self.own_writes[(reference.getType(), reference.getId())] = now
+
+    def is_own_write(self, media_type, item_id):
+        with self.lock:
+            stored = self.own_writes.get((media_type, item_id))
+            return stored is not None and time.monotonic() - stored < OWN_WRITE_SECONDS
 
     def _call(self, function, *args, **kwargs):
         try:
@@ -176,10 +197,11 @@ class Backend(kodilibrary.Backend):
             ('progress', progress), ('userrating', 'userrating' in wanted),
             ('chooseart', 'art' in wanted),
             ('editdetails', 'title' in wanted or 'sorttitle' in wanted)) if changed]
+        self.own_writes_of([reference])
         self._call(self.client.call, method, **params)
-        # The server sends no notifications over HTTP, so the backend reports what it stored,
-        # with the holders whose counts change with it
-        holders = self._holders(media_type, params[id_param]) if progress else []
+        # The backend reports what it stored, with the holders whose counts change with it; the
+        # server notifies only those listening to its TCP port
+        holders = self.holders_of(media_type, params[id_param]) if progress else []
         self.notifyChanged([reference] + holders, aspects)
 
 
@@ -192,6 +214,8 @@ class Backend(kodilibrary.Backend):
         values = {'playcount': changes.getPlayCount(), 'resume': {'position': 0, 'total': 0}}
         if changes.hasLastPlayed():
             values['lastplayed'] = changes.getLastPlayed()[:19].replace('T', ' ')
+        references = [kodilibrary.Reference(t, str(i)) for t, i in held + between]
+        self.own_writes_of(references)
         calls = []
         for media_type, item_id in held:
             method, id_param, _ = self.client.features.setter(media_type)
@@ -202,7 +226,6 @@ class Backend(kodilibrary.Backend):
             raise failed
         log(f'update {reference.getType()}/{reference.getId()}: '
             f'{"played" if changes.getPlayCount() > 0 else "unplayed"}, {len(held)} items')
-        references = [kodilibrary.Reference(t, str(i)) for t, i in held + between]
         self.notifyChanged([reference] + [r for r in references
                                           if (r.getType(), r.getId()) !=
                                           (reference.getType(), reference.getId())],
@@ -215,7 +238,8 @@ class Backend(kodilibrary.Backend):
             raise RuntimeError(f'a {media_type} can\'t be removed')
         method, id_param = remover
         item_id = server_id(reference.getId())
-        holders = self._holders(media_type, item_id)
+        holders = self.holders_of(media_type, item_id)
+        self.own_writes_of([reference])
         self._call(self.client.call, method, **{id_param: item_id})
         log(f'remove {media_type}/{item_id}')
         self.notifyRemoved([reference])
@@ -223,7 +247,7 @@ class Backend(kodilibrary.Backend):
             # Their counts changed
             self.notifyChanged(holders)
 
-    def _holders(self, media_type, item_id):
+    def holders_of(self, media_type, item_id):
         """The holders whose counts change with an item, such as an episode's season and show."""
         if media_type not in HOLDERS:
             return []
@@ -277,10 +301,69 @@ class Backend(kodilibrary.Backend):
         log(f'art {request.getArtType()} of {request.getReference().getType()}/'
             f'{request.getReference().getId()}: {len(images)} images')
 
+
+class Notifications:
+    """Tells Kodi what the server notifies over its TCP port: added, changed and removed items, and
+    finished scans. Connects again when the connection ends or the settings change."""
+
+    def __init__(self, backend, monitor):
+        self.backend = backend
+        self.monitor = monitor
+        self.restart = threading.Event()
+        self.warned = False
+
+    def stopped(self):
+        return self.monitor.abortRequested() or self.restart.is_set()
+
+    def connected(self):
+        log('listening to the server\'s notifications')
+        self.warned = False
+
+    def run(self):
+        while not self.monitor.abortRequested():
+            self.restart.clear()
+            settings = self.backend.settings
+            if settings['host']:
+                try:
+                    for message in read(settings['host'], settings['notification_port'],
+                                        self.stopped, self.connected):
+                        self.handle(message)
+                except OSError as e:
+                    # Without them, changes made on the server reach Kodi only when it asks again
+                    log(f'can\'t listen to the server\'s notifications: {e}',
+                        xbmc.LOGDEBUG if self.warned else xbmc.LOGWARNING)
+                    self.warned = True
+            if self.monitor.waitForAbort(1 if self.restart.is_set() else CHECK_INTERVAL):
+                break
+
+    def handle(self, message):
+        backend = self.backend
+        change = change_of(message)
+        if not change:
+            return
+        if change[0] == 'content':
+            for content_type in change[1]:
+                if content_type in backend.settings['content']:
+                    backend.notifyContentChanged(content_type)
+            return
+        what, media_type, item_id, played = change
+        if not backend.serves(media_type) or backend.is_own_write(media_type, item_id):
+            return
+        log(f'server: {what} {media_type}/{item_id}', xbmc.LOGDEBUG)
+        reference = kodilibrary.Reference(media_type, item_id)
+        if what == 'added':
+            backend.notifyAdded([reference])
+        elif what == 'removed':
+            backend.notifyRemoved([reference])
+        else:
+            holders = backend.holders_of(media_type, server_id(item_id)) if played else []
+            backend.notifyChanged([reference] + holders, ['progress'] if played else [])
+
 class Settings(xbmc.Monitor):
     def __init__(self, backend):
         super().__init__()
         self.backend = backend
+        self.notifications = Notifications(backend, self)
 
     def onSettingsChanged(self):
         before = instance_of(self.backend.settings)
@@ -296,6 +379,7 @@ class Settings(xbmc.Monitor):
         for content_type in CONTENT_TYPES:
             self.backend.notifyContentChanged(content_type)
         self.backend.check()
+        self.notifications.restart.set()
 
 
 def watch(backend, monitor):
@@ -309,6 +393,7 @@ if kodilibrary.register(backend, instance_of(backend.settings)):
     log(f'serving {instance_of(backend.settings)}')
     backend.check()
     threading.Thread(target=watch, args=(backend, settings), daemon=True).start()
+    threading.Thread(target=settings.notifications.run, daemon=True).start()
     backend.serve()
 else:
     log('could not register', xbmc.LOGERROR)
