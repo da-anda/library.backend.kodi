@@ -1,7 +1,7 @@
-"""A library backend showing the movies and TV shows of another Kodi, read through its JSON-RPC API.
+"""A library backend showing the video library of another Kodi, read through its JSON-RPC API.
 
 It answers what maps onto JSON-RPC's filters, sorts and limits and refuses the rest, and writes
-the play state of movies and episodes back to the other Kodi. Movies and episodes play from the
+the play state of movies, episodes and music videos back to the other Kodi. They play from the
 other Kodi's web server (/vfs/), and its art is given relative to it (/image/), so the credentials
 only go to Kodi through describeAccess() and resolveSource().
 """
@@ -22,14 +22,15 @@ sys.path.insert(0, os.path.join(xbmcvfs.translatePath(ADDON.getAddonInfo('path')
 from jsonrpc import Client, RpcError, Unreachable  # noqa: E402
 from listing import answer, item_of  # noqa: E402
 
-CONTENT_TYPES = ('movies', 'tvshows')
+CONTENT_TYPES = ('movies', 'tvshows', 'musicvideos')
 # The content type Kodi's media types belong to; the settings turn content types on and off
 CONTENT_OF = {'movie': 'movies', 'set': 'movies', 'tvshow': 'tvshows', 'season': 'tvshows',
-              'episode': 'tvshows'}
+              'episode': 'tvshows', 'musicvideo': 'musicvideos'}
 # How often it checks whether the server can be reached, in seconds
 CHECK_INTERVAL = 60
 SETTERS = {'movie': ('VideoLibrary.SetMovieDetails', 'movieid'),
-           'episode': ('VideoLibrary.SetEpisodeDetails', 'episodeid')}
+           'episode': ('VideoLibrary.SetEpisodeDetails', 'episodeid'),
+           'musicvideo': ('VideoLibrary.SetMusicVideoDetails', 'musicvideoid')}
 
 
 def log(message, level=xbmc.LOGINFO):

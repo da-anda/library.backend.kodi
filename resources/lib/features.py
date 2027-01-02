@@ -21,6 +21,9 @@ PROPERTIES = {
                 'productioncode', 'specialsortseason', 'specialsortepisode', 'playcount',
                 'lastplayed', 'resume', 'dateadded', 'art', 'file', 'uniqueid'],
     'set': ['title', 'plot', 'playcount', 'art'],
+    'musicvideo': ['title', 'artist', 'album', 'track', 'genre', 'year', 'director', 'studio',
+                   'plot', 'premiered', 'runtime', 'rating', 'userrating', 'playcount',
+                   'lastplayed', 'resume', 'dateadded', 'art', 'file', 'uniqueid'],
 }
 # Properties added later, and the version that added them
 ADDED_PROPERTIES = {'tvshow': {'status': (13, 12, 0)}}
@@ -28,7 +31,8 @@ ADDED_PROPERTIES = {'tvshow': {'status': (13, 12, 0)}}
 DETAILS = {'movie': {'people': 'cast', 'ratings': 'ratings', 'tags': 'tag',
                      'streamdetails': 'streamdetails'},
            'tvshow': {'people': 'cast', 'ratings': 'ratings', 'tags': 'tag'},
-           'episode': {'people': 'cast', 'ratings': 'ratings', 'streamdetails': 'streamdetails'}}
+           'episode': {'people': 'cast', 'ratings': 'ratings', 'streamdetails': 'streamdetails'},
+           'musicvideo': {'tags': 'tag', 'streamdetails': 'streamdetails'}}
 
 # The rule fields of smart playlists a query may use, per listed type. Paths, sources, playlists
 # and virtual folders name things of this Kodi, so they are left out.
@@ -44,6 +48,9 @@ RULE_FIELDS = {
                 'writers', 'airdate', 'playcount', 'lastplayed', 'inprogress', 'genre', 'year',
                 'director', 'actor', 'episode', 'season', 'studio', 'mpaarating', 'dateadded',
                 'tag'},
+    'musicvideo': {'title', 'genre', 'album', 'year', 'artist', 'playcount', 'lastplayed',
+                   'rating', 'userrating', 'time', 'director', 'studio', 'plot', 'tag',
+                   'dateadded'},
 }
 
 

@@ -41,3 +41,7 @@ msgstr ""
 msgctxt "#30012"
 msgid "TV shows"
 msgstr ""
+
+msgctxt "#30013"
+msgid "Music videos"
+msgstr ""

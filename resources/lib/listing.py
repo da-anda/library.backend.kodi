@@ -20,8 +20,10 @@ METHODS = {
                 'VideoLibrary.GetEpisodeDetails', 'episodeid', 'episodedetails'),
     'set': ('VideoLibrary.GetMovieSets', 'sets',
             'VideoLibrary.GetMovieSetDetails', 'setid', 'setdetails'),
+    'musicvideo': ('VideoLibrary.GetMusicVideos', 'musicvideos',
+                   'VideoLibrary.GetMusicVideoDetails', 'musicvideoid', 'musicvideodetails'),
 }
-ITEM_TYPES = ('movie', 'tvshow', 'season', 'episode')
+ITEM_TYPES = ('movie', 'tvshow', 'season', 'episode', 'musicvideo')
 # Values listed by name: the method listing them, and its result key
 VALUE_METHODS = {'genre': ('VideoLibrary.GetGenres', 'genres'),
                  'tag': ('VideoLibrary.GetTags', 'tags')}
@@ -30,14 +32,14 @@ VALUE_METHODS = {'genre': ('VideoLibrary.GetGenres', 'genres'),
 VALUE_FIELDS = {'genre': 'genre', 'tag': 'tag', 'year': 'year', 'studio': 'studio',
                 'country': 'country'}
 # The rule field narrowing a listing to a person's items in a role
-ROLE_FIELDS = {'actor': 'actor', 'director': 'director', 'writer': 'writers'}
+ROLE_FIELDS = {'actor': 'actor', 'director': 'director', 'writer': 'writers', 'artist': 'artist'}
 
 # The properties naming the people of a role, per type where JSON-RPC has them; a TV show's
 # directors and writers are those of its episodes, which it doesn't give
 CREDITS = {'movie': {'actor': 'cast', 'director': 'director', 'writer': 'writer'},
            'tvshow': {'actor': 'cast'},
            'episode': {'actor': 'cast', 'director': 'director', 'writer': 'writer'},
-           'musicvideo': {'director': 'director'}}
+           'musicvideo': {'artist': 'artist', 'director': 'director'}}
 
 # A node of a listing between people and items, with the person's link to the item
 Credited = namedtuple('Credited', 'item role label position')
@@ -46,7 +48,7 @@ Credited = namedtuple('Credited', 'item role label position')
 TEXTS = {'sorttitle': 'setSortTitle', 'originaltitle': 'setOriginalTitle',
          'plot': 'setDescription', 'dateadded': 'setAdded'}
 # JSON-RPC properties naming people, and their role
-PEOPLE = {'director': 'director', 'writer': 'writer'}
+PEOPLE = {'director': 'director', 'writer': 'writer', 'artist': 'artist'}
 # JSON-RPC properties giving the values of category types; the server has no ids for them
 CATEGORIES = {'genre': 'genre', 'studio': 'studio', 'country': 'country'}
 
@@ -138,6 +140,11 @@ def _add_type_metadata(item, media_type, entry):
     elif media_type == 'tvshow':
         show = item.getTvShow()
         show.setStatus(entry.get('status', ''))
+    elif media_type == 'musicvideo':
+        video = item.getMusicVideo()
+        video.setAlbum(entry.get('album', ''))
+        if entry.get('track', -1) > 0:
+            video.setTrack(entry['track'])
     elif media_type == 'episode':
         episode = item.getEpisode()
         episode.setProductionCode(entry.get('productioncode', ''))
@@ -317,7 +324,7 @@ def _list(client, request):
             found = client.call(METHODS['set'][0], **params)
             _set_total(request, found)
             return [_item(client, 'set', entry) for entry in found.get('sets', [])]
-        if of not in ('movie', 'tvshow'):
+        if of not in ('movie', 'tvshow', 'musicvideo'):
             raise Unsupported(f'{kind}s of {of}')
         method, key = VALUE_METHODS[kind]
         found = client.call(method, **_with_page({'type': of}, sort, limits))
